@@ -41236,3 +41236,4 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 教训1:本机沙盒会话对 %TEMP% 的 tempfile 创建拒绝（受限令牌），TMP 重定向到 workspace 内 target/test-tmp 后全量测试可跑；与 Round 35 的四包失败同源但现象面更大。
 - 教训2:compat-check 校验的是 target/<triple>/release 下的产物（workspace.metadata.ruxcmd.target），本地 cargo build --release 产出在 target/release，改表后需按 triple 重建受影响包。
 - 版本 0.5.20 → 0.5.21（bump-version.ps1 第二次实跑，desktop Cargo.lock cargo update 同步）。
+- 教训3:v0.5.21 首次 CI 失败根因——md5sum strict 测试镜像时算法名替换模式先于 sha256→algo 名替换执行导致失配,事后只补了 sha1sum/sha512sum 漏了 md5sum;本地首轮四包混跑时按 cargo 依赖图排序误读"首位通过=md5sum 通过"。修正后逐包复验(5×7 全绿)。tag -f 移动到修复提交后重触发。

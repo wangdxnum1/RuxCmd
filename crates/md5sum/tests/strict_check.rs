@@ -140,5 +140,5 @@ fn all_lines_invalid_reports_error_without_warning() {
         .assert()
         .failure()
         .stdout("")
-        .stderr("md5sum: m.man: no properly formatted SHA256 checksum lines found\n");
+        .stderr("md5sum: m.man: no properly formatted MD5 checksum lines found\n");
 }
