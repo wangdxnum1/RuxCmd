@@ -41250,3 +41250,4 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 已接受的分歧:gawk 的 "cmd. line:N" 位置前缀不输出(消息正文与退出码一致);管道/协程读入不做 RS 切分(未实测 gawk 该行为)。
 - 教训:BEGINFILE 内 nextfile 语句会先置共享 nextfile_requested 旗标,skip 路径必须同时清旗标,否则为被跳过文件误发一条 ENDFILE。
 - 版本 0.5.21 → 0.5.22;兼容表双语与 iteration-status 状态块(自 0.5.14 起过期)同步刷新。
+- 发布:v0.5.22 成功(run 46137386932,4 资产,notes 自动生成,ZIP SHA256 33f999b1…);同步步骤的 detached-HEAD 修复验证成功——fetch origin main + checkout -B main + 同步 + 提交(b88ca1a)全部自动化完成,但 push 认证失败:checkout 配置 persist-credentials: false(extraheader 在 post 步骤即被清除)。已改 persist-credentials: true 并手动收尾清单哈希;该修复下个版本端到端验证。教训:v0.5.21 的修复只解决了分支问题,凭据生命周期是第二层——发布链路的每一步都要在有凭据的前提下推演。

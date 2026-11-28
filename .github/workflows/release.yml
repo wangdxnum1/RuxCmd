@@ -28,7 +28,9 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
-          persist-credentials: false
+          # The post-publish manifest sync commits and pushes to main, so the
+          # job-scoped token must stay configured for git push.
+          persist-credentials: true
       - name: Install pinned Rust toolchain
         run: |
           $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([^"]+)"').Matches[0].Groups[1].Value
