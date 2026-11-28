@@ -169,7 +169,9 @@ fn make_key(record: &[u8], args: &cli::Cli) -> Vec<u8> {
             position += 1;
         }
     }
-    let key = &record[position..];
+    // -s/--skip-chars skips bytes on top of any skipped fields (GNU).
+    position = position.saturating_add(args.skip_chars.unwrap_or(0));
+    let key = &record[position.min(record.len())..];
     if args.ignore_case {
         match std::str::from_utf8(key) {
             Ok(text) => text.to_lowercase().into_bytes(),

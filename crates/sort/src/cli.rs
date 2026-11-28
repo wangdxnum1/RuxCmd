@@ -30,6 +30,10 @@ pub struct Args {
     #[arg(short = 'h', long = "human-numeric-sort")]
     pub human_numeric: bool,
 
+    /// Sort by general numeric value (full floating point, like GNU -g)
+    #[arg(short = 'g', long = "general-numeric-sort")]
+    pub general_numeric: bool,
+
     /// Remove lines whose sort keys compare equal (applied after sorting)
     #[arg(short = 'u', long = "unique")]
     pub unique: bool,

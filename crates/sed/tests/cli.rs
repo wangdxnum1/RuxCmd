@@ -254,7 +254,8 @@ fn unknown_command_errors_with_exit_code() {
     let file = dir.join("data.txt");
     write_bytes(&file, b"one\n");
 
-    let out = sed(&["y/abc/xyz/", file.to_str().unwrap()], b"");
+    // `y` and `z` are real commands now; use something GNU also rejects.
+    let out = sed(&["%", file.to_str().unwrap()], b"");
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
     let stderr = String::from_utf8_lossy(&out.stderr);

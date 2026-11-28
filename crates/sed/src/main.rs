@@ -42,8 +42,16 @@ enum CmdKind {
         print: bool,
         nth: u32,
     },
+    /// `y/from/to/`: byte-for-byte transliteration; the first occurrence of
+    /// a byte in `from` wins (GNU).
+    Translit {
+        from: Vec<u8>,
+        to: Vec<u8>,
+    },
     Print,
     Delete,
+    /// `z`: clear the pattern space (GNU extension).
+    Clear,
     Quit,
 }
 
@@ -159,6 +167,26 @@ impl<'a> ExprParser<'a> {
             }
             _ => Ok(None),
         }
+    }
+
+    fn parse_translit(&mut self) -> Result<CmdKind, String> {
+        // Entry position: the delimiter right after the `y`.
+        let start = self.pos;
+        let delimiter = match self.peek() {
+            Some(c) if c != b'\\' && !c.is_ascii_whitespace() => c,
+            _ => return Err(self.error(start, "unterminated `y' command")),
+        };
+        self.pos += 1;
+        let from = decode_translit_escapes(&self.read_delimited(delimiter)?, delimiter);
+        let to = decode_translit_escapes(&self.read_delimited(delimiter)?, delimiter);
+        if from.len() != to.len() {
+            // GNU reports the position of the closing delimiter.
+            return Err(self.error(
+                self.pos - 1,
+                "strings for `y' command are different lengths",
+            ));
+        }
+        Ok(CmdKind::Translit { from, to })
     }
 
     fn parse_substitute(&mut self) -> Result<CmdKind, String> {
@@ -320,16 +348,51 @@ fn parse_expression(src: &str, expr_no: usize, extended: bool) -> Result<Vec<Com
         p.pos += 1;
         let kind = match cmd {
             b's' => p.parse_substitute()?,
+            b'y' => p.parse_translit()?,
+            b'z' => {
+                // GNU: characters after `z` are rejected outright.
+                p.skip_blanks();
+                if p.peek().is_some() && p.peek() != Some(b';') {
+                    return Err(p.error(p.pos, "extra characters after command"));
+                }
+                CmdKind::Clear
+            }
             b'p' => CmdKind::Print,
             b'd' => CmdKind::Delete,
             b'q' => CmdKind::Quit,
             other => {
-                return Err(p.error(cmd_pos, &format!("unknown command: `{}`", other as char)));
+                return Err(p.error(cmd_pos, &format!("unknown command: `{}'", other as char)));
             }
         };
         commands.push(Command { addr1, addr2, kind });
     }
     Ok(commands)
+}
+
+/// Decodes the escape sequences `y///` accepts in its sets: a double
+/// backslash stays a backslash, the `n`/`t`/`r` escapes map to their
+/// control bytes, the escaped delimiter yields the literal delimiter, and
+/// any other escaped byte stands for itself (GNU sed).
+fn decode_translit_escapes(raw: &[u8], delimiter: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\\' && i + 1 < raw.len() {
+            i += 1;
+            match raw[i] {
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                b'r' => out.push(b'\r'),
+                d if d == delimiter => out.push(d),
+                other => out.push(other),
+            }
+            i += 1;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 // ---------- substitution ----------
@@ -517,6 +580,15 @@ fn run_stream(
                         }
                     }
                 }
+                CmdKind::Translit { from, to } => {
+                    pattern_space = pattern_space
+                        .iter()
+                        .map(|byte| match from.iter().position(|f| f == byte) {
+                            Some(i) => to[i],
+                            None => *byte,
+                        })
+                        .collect();
+                }
                 CmdKind::Print => {
                     out.write_all(&pattern_space)?;
                     if !skip_final_newline {
@@ -526,6 +598,9 @@ fn run_stream(
                 CmdKind::Delete => {
                     deleted = true;
                     break;
+                }
+                CmdKind::Clear => {
+                    pattern_space.clear();
                 }
                 CmdKind::Quit => {
                     quit = true;

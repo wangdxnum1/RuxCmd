@@ -1,12 +1,12 @@
 {
   "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-  "version": "0.5.22",
+  "version": "0.5.23",
   "description": "Linux-style command-line tools for Windows, written in Rust.",
   "homepage": "https://github.com/wangdxnum1/RuxCmd",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/wangdxnum1/RuxCmd/releases/download/v0.5.22/ruxcmd-0.5.22-x86_64-pc-windows-msvc.zip",
+      "url": "https://github.com/wangdxnum1/RuxCmd/releases/download/v0.5.23/ruxcmd-0.5.23-x86_64-pc-windows-msvc.zip",
       "hash": "33f999b11e361bc8e7308aefad4e85ed54b2f69b04d3ae87c17828bc32d7ab3b"
     }
   },

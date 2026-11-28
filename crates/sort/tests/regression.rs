@@ -169,18 +169,20 @@ fn t_rejects_multi_character_separator() {
 
 #[test]
 fn k_rejects_invalid_specification() {
+    // GNU wordings (all exit 2).
     sort_args(&["-k", "0"], "a\n")
         .failure()
-        .code(1)
-        .stderr(str::contains("invalid field specification"));
+        .code(2)
+        .stderr(str::contains("field number is zero"));
     sort_args(&["-k", "x"], "a\n")
         .failure()
-        .code(1)
-        .stderr(str::contains("invalid field specification"));
-    sort_args(&["-k", "2,1"], "a\n")
-        .failure()
-        .code(1)
-        .stderr(str::contains("invalid field specification"));
+        .code(2)
+        .stderr(str::contains("invalid number at field start"));
+    // End before start yields an empty key: GNU accepts and orders via the
+    // last-resort whole-line comparison.
+    sort_args(&["-k", "2,1"], "b\na\n")
+        .success()
+        .stdout("a\nb\n");
 }
 
 // --- -n / -h numeric parsing ---------------------------------------------------
@@ -337,4 +339,117 @@ fn check_silent_unsorted() {
         .failure()
         .stdout("")
         .stderr("");
+}
+
+// --- -g general numeric -------------------------------------------------------
+
+/// -g compares full floating-point values (scientific notation included).
+#[test]
+fn g_uses_full_numeric_value() {
+    sort_args(&["-g"], "10\n2\n1e2\n5\n-3\n")
+        .success()
+        .stdout("-3\n2\n5\n10\n1e2\n");
+}
+
+/// Without a leading number GNU -g treats the key as 0.
+#[test]
+fn g_zero_for_non_numbers() {
+    sort_args(&["-g"], "abc\n5\nzz\n")
+        .success()
+        .stdout("abc\nzz\n5\n");
+}
+
+/// -g conflicts with -n/-h like GNU ("options '-gn' are incompatible").
+#[test]
+fn g_conflicts_with_other_numeric_families() {
+    sort_args(&["-g", "-n"], "a\n")
+        .failure()
+        .code(2)
+        .stderr(str::contains("options '-gn' are incompatible"));
+    sort_args(&["-n", "-h"], "a\n")
+        .failure()
+        .code(2)
+        .stderr(str::contains("options '-hn' are incompatible"));
+}
+
+// --- per-key modifiers ---------------------------------------------------------
+
+/// `-k3n` (attached modifier) sorts numerically on the third field.
+#[test]
+fn k_attached_numeric_modifier() {
+    sort_args(&["-t,", "-k3n"], "a,b,2\na,b,10\na,b,1\n")
+        .success()
+        .stdout("a,b,1\na,b,2\na,b,10\n");
+}
+
+/// `-k3nr` combines numeric and reverse per key.
+#[test]
+fn k_combined_modifiers_reverse() {
+    sort_args(&["-t,", "-k3nr"], "a,b,2\na,b,10\na,b,1\n")
+        .success()
+        .stdout("a,b,10\na,b,2\na,b,1\n");
+}
+
+/// `-k2,3f` folds the whole key span case-insensitively.
+#[test]
+fn k_end_field_modifier_folds() {
+    sort_args(&["-t,", "-k2,3f"], "a,X,a\na,b,z\n")
+        .success()
+        .stdout("a,b,z\na,X,a\n");
+}
+
+/// A stray character after valid modifiers gets GNU's wording (exit 2).
+#[test]
+fn k_stray_character_wording() {
+    sort_args(&["-t,", "-k2,3nX"], "a,b,c\n")
+        .failure()
+        .code(2)
+        .stderr(str::contains("stray character in field spec"));
+}
+
+/// A modifier without a count gets GNU's two-part wording (exit 2).
+#[test]
+fn k_missing_count_wording() {
+    sort_args(&["-t,", "-kf"], "a,b,c\n")
+        .failure()
+        .code(2)
+        .stderr(str::contains("invalid number at field start"));
+}
+
+// --- -c diagnostics -------------------------------------------------------------
+
+/// -c reports the first out-of-order line with operand and line number.
+#[test]
+fn c_reports_first_disorder_line() {
+    sort_args(&["-c"], "b\na\n")
+        .failure()
+        .code(1)
+        .stderr(str::contains("sort: -:2: disorder: a"));
+}
+
+/// A sorted file passes -c silently.
+#[test]
+fn c_passes_sorted_input() {
+    sort_args(&["-c"], "a\nb\n").success();
+}
+
+/// -c rejects extra operands with exit 2 (GNU).
+#[test]
+fn c_rejects_extra_operands() {
+    sort_args(&["-c", "a.txt", "b.txt"], "")
+        .failure()
+        .code(2)
+        .stderr(str::contains("extra operand"));
+}
+
+/// Missing operands read as errors: -c says "open failed" (GNU), other
+/// modes say "cannot read".
+#[test]
+fn open_error_wording_by_mode() {
+    sort_args(&["-c", "definitely_missing_sort_input.txt"], "")
+        .failure()
+        .stderr(str::contains("open failed"));
+    sort_args(&["definitely_missing_sort_input.txt"], "")
+        .failure()
+        .stderr(str::contains("cannot read"));
 }

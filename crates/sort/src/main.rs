@@ -10,6 +10,7 @@ fn main() {
     let args = cli::Args::parse();
     let record_separator = if args.zero_terminated { 0 } else { b'\n' };
 
+    check_numeric_exclusivity(&args);
     let separator = parse_separator(&args);
     let key = args.key.as_deref().map(parse_key_spec);
 
@@ -20,15 +21,15 @@ fn main() {
 
     if args.files.is_empty() {
         let stdin = std::io::stdin();
-        if !read_lines(stdin.lock(), &mut lines, record_separator) {
+        if !read_lines(stdin.lock(), &mut lines, record_separator, 0) {
             failures += 1;
         }
     } else {
-        for file in &args.files {
+        for (operand, file) in args.files.iter().enumerate() {
             // `-` means standard input, like GNU sort.
             if file.as_os_str() == "-" {
                 let stdin = std::io::stdin();
-                if !read_lines(stdin.lock(), &mut lines, record_separator) {
+                if !read_lines(stdin.lock(), &mut lines, record_separator, operand) {
                     failures += 1;
                 }
                 continue;
@@ -36,12 +37,17 @@ fn main() {
             let file_name = file.display().to_string();
             match fs::File::open(file) {
                 Ok(f) => {
-                    if !read_lines(BufReader::new(f), &mut lines, record_separator) {
+                    if !read_lines(BufReader::new(f), &mut lines, record_separator, operand) {
                         failures += 1;
                     }
                 }
                 Err(e) => {
-                    eprintln!("sort: {}: {}", file_name, e);
+                    // GNU: -c reports "open failed", other modes "cannot read".
+                    if args.check || args.check_silent {
+                        eprintln!("sort: open failed: {}: {}", file_name, c_error_message(&e));
+                    } else {
+                        eprintln!("sort: cannot read: {}: {}", file_name, c_error_message(&e));
+                    }
                     failures += 1;
                 }
             }
@@ -49,11 +55,38 @@ fn main() {
     }
 
     if args.check || args.check_silent {
-        if !is_sorted(&lines, key, separator, &args) {
-            if !args.check_silent {
-                eprintln!("sort: disorder detected");
+        // GNU: -c/-C accept exactly one operand.
+        if args.files.len() > 1 {
+            eprintln!(
+                "sort: extra operand '{}' not allowed with -{}",
+                args.files[1].display(),
+                if args.check { "c" } else { "C" }
+            );
+            std::process::exit(2);
+        }
+        match first_disorder(&lines, key, separator, &args).map(|i| i + 1) {
+            Some(index) => {
+                if !args.check_silent {
+                    let operand = if args.files.is_empty() {
+                        "-".to_string()
+                    } else {
+                        args.files[lines[index].file_index].display().to_string()
+                    };
+                    eprintln!(
+                        "sort: {}:{}: disorder: {}",
+                        operand,
+                        lines[index].line_no,
+                        String::from_utf8_lossy(&lines[index].raw)
+                    );
+                }
+                std::process::exit(1);
             }
-            std::process::exit(1);
+            None => {
+                if failures > 0 {
+                    std::process::exit(2);
+                }
+                return;
+            }
         }
     } else {
         lines.sort_by(|a, b| compare_lines(&a.raw, &b.raw, key, separator, &args));
@@ -88,20 +121,37 @@ fn main() {
 /// One input record, with its original bytes and no record terminator.
 struct Line {
     raw: Vec<u8>,
+    /// Origin for `-c` diagnostics: operand index and line number within it.
+    file_index: usize,
+    line_no: u64,
 }
 
 impl Line {
-    fn new(raw: Vec<u8>) -> Self {
-        Line { raw }
+    fn new(raw: Vec<u8>, file_index: usize, line_no: u64) -> Self {
+        Line {
+            raw,
+            file_index,
+            line_no,
+        }
     }
 }
 
 /// Read raw records. LF mode retains historical CRLF stripping; NUL mode
 /// removes only the NUL. A read error fails rather than truncating silently.
-fn read_lines<R: BufRead>(reader: R, lines: &mut Vec<Line>, separator: u8) -> bool {
+/// `file_index` tags every record with its operand for `-c` diagnostics.
+fn read_lines<R: BufRead>(
+    reader: R,
+    lines: &mut Vec<Line>,
+    separator: u8,
+    file_index: usize,
+) -> bool {
+    let mut line_no = 0u64;
     for line in ByteLines::with_separator(reader, separator) {
         match line {
-            Ok(raw) => lines.push(Line::new(raw)),
+            Ok(raw) => {
+                line_no += 1;
+                lines.push(Line::new(raw, file_index, line_no));
+            }
             Err(e) => {
                 eprintln!("sort: read error: {}", e);
                 return false;
@@ -109,6 +159,28 @@ fn read_lines<R: BufRead>(reader: R, lines: &mut Vec<Line>, separator: u8) -> bo
         }
     }
     true
+}
+
+/// GNU rejects combining the numeric comparison families; the message names
+/// the two conflicting options in a fixed order (-g, -h, -n).
+fn check_numeric_exclusivity(args: &cli::Args) {
+    let flags: [(&str, bool); 3] = [
+        ("-g", args.general_numeric),
+        ("-h", args.human_numeric),
+        ("-n", args.numeric),
+    ];
+    for i in 0..flags.len() {
+        for j in i + 1..flags.len() {
+            if flags[i].1 && flags[j].1 {
+                eprintln!(
+                    "sort: options '{}{}' are incompatible",
+                    flags[i].0,
+                    &flags[j].0[1..]
+                );
+                std::process::exit(2);
+            }
+        }
+    }
 }
 
 /// `-t` accepts exactly one character; anything else is a usage error (exit 1).
@@ -128,32 +200,119 @@ fn parse_separator(args: &cli::Args) -> Option<char> {
     }
 }
 
-/// Minimal GNU `-k F1[,F2]` key: fields are 1-indexed; the key spans field
-/// F1 through field F2 (inclusive), or through end of line when F2 is
-/// omitted. Field-character offsets (`-k2.3`) and per-key modifiers
-/// (`-k2n`) are not supported.
+/// GNU `-k F1[,F2]` key: fields are 1-indexed; the key spans field F1
+/// through field F2 (inclusive), or through end of line when F2 is omitted.
+/// Per-key modifiers (`-k2n`, `-k2nr`, `-k2,3f`) overlay the global flags.
+/// Field-character offsets (`-k2.3`) and the M/R/V modifiers stay
+/// unsupported.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyMods {
+    numeric: bool,
+    general: bool,
+    human: bool,
+    fold: bool,
+    blanks: bool,
+    reverse: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct KeySpec {
     start: usize,
     end: Option<usize>,
+    mods: KeyMods,
+    /// `-k2,1` style: end before start, GNU keeps an empty key.
+    empty_key: bool,
 }
 
 fn parse_key_spec(spec: &str) -> KeySpec {
-    fn invalid(spec: &str) -> ! {
-        eprintln!("sort: invalid field specification '{}'", spec);
-        std::process::exit(1);
+    /// `2n` -> (2, mods); letters after the number are the modifiers. An
+    /// empty or non-numeric count gets GNU's two-part wording.
+    fn parse_part(part: &str, spec: &str, after_comma: bool) -> (usize, KeyMods) {
+        let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (num_str, flags) = part.split_at(digits);
+        let num: usize = num_str.parse().unwrap_or_else(|_| {
+            // GNU: "invalid number at field start: invalid count at start
+            // of ‘f’" (after a comma: "invalid number after ','").
+            let first = flags.chars().next().unwrap_or('\u{0}');
+            let where_ = if after_comma {
+                "invalid number after ','"
+            } else {
+                "invalid number at field start"
+            };
+            eprintln!("sort: {}: invalid count at start of ‘{}’", where_, first);
+            std::process::exit(2);
+        });
+        let mut mods = KeyMods::default();
+        for c in flags.chars() {
+            match c {
+                'n' => mods.numeric = true,
+                'g' => mods.general = true,
+                'h' => mods.human = true,
+                'f' => mods.fold = true,
+                'b' => mods.blanks = true,
+                'r' => mods.reverse = true,
+                // .char offsets and the M/R/V modifiers are not supported;
+                // GNU: "stray character in field spec: invalid field
+                // specification ‘…’".
+                _ => {
+                    eprintln!(
+                        "sort: stray character in field spec: invalid field specification ‘{}’",
+                        spec
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+        (num, mods)
     }
 
     let (start_str, end_str) = match spec.split_once(',') {
         Some((s, e)) => (s, Some(e)),
         None => (spec, None),
     };
-    let start: usize = start_str.trim().parse().unwrap_or_else(|_| invalid(spec));
-    let end = end_str.map(|e| e.trim().parse::<usize>().unwrap_or_else(|_| invalid(spec)));
-    if start == 0 || end.is_some_and(|e| e == 0 || e < start) {
-        invalid(spec);
+    let (start, mut mods) = parse_part(start_str.trim(), spec, false);
+    let end = match end_str {
+        Some(e) => {
+            let (num, end_mods) = parse_part(e.trim(), spec, true);
+            // GNU: modifiers on the end field apply to the whole key.
+            if end_mods.numeric {
+                mods.numeric = true;
+            }
+            if end_mods.general {
+                mods.general = true;
+            }
+            if end_mods.human {
+                mods.human = true;
+            }
+            if end_mods.fold {
+                mods.fold = true;
+            }
+            if end_mods.blanks {
+                mods.blanks = true;
+            }
+            if end_mods.reverse {
+                mods.reverse = true;
+            }
+            Some(num)
+        }
+        None => None,
+    };
+    if start == 0 || end == Some(0) {
+        eprintln!(
+            "sort: field number is zero: invalid field specification ‘{}’",
+            spec
+        );
+        std::process::exit(2);
     }
-    KeySpec { start, end }
+    // GNU: an end before the start yields an empty key (lines compare equal
+    // until the last-resort comparison).
+    let empty_key = end.is_some_and(|e| e < start);
+    KeySpec {
+        start,
+        end,
+        mods,
+        empty_key,
+    }
 }
 
 /// Byte spans (start, end) of the fields in `line`.
@@ -206,6 +365,17 @@ fn field_spans(line: &[u8], separator: Option<char>) -> Vec<(usize, usize)> {
     }
 }
 
+/// GNU reports file errors through strerror text; the localized Windows
+/// message would diverge byte-for-byte, so the common codes map to the
+/// C library wording.
+fn c_error_message(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+        _ => e.to_string(),
+    }
+}
+
 fn is_blank(b: u8) -> bool {
     b == b' ' || b == b'\t' || b == b'\n'
 }
@@ -217,6 +387,9 @@ fn extract_key(line: &[u8], key: Option<KeySpec>, separator: Option<char>) -> &[
     let Some(spec) = key else {
         return line;
     };
+    if spec.empty_key {
+        return b"";
+    }
     let spans = field_spans(line, separator);
     if spec.start > spans.len() {
         return b"";
@@ -236,6 +409,7 @@ fn fold_key(bytes: &[u8]) -> Vec<u8> {
     }
 }
 /// Primary comparison: only the sort keys decide (used for `-u` equality).
+/// Per-key modifiers overlay the global flags (GNU semantics).
 fn compare_keys(
     a: &[u8],
     b: &[u8],
@@ -243,26 +417,44 @@ fn compare_keys(
     separator: Option<char>,
     args: &cli::Args,
 ) -> Ordering {
+    let mods = key.map(|k| k.mods).unwrap_or_default();
+    let numeric = args.numeric || mods.numeric;
+    let general = args.general_numeric || mods.general;
+    let human = args.human_numeric || mods.human;
+    let fold = args.ignore_case || mods.fold;
+    let blanks = args.ignore_blanks || mods.blanks;
     let ka = extract_key(a, key, separator);
     let kb = extract_key(b, key, separator);
-    let (ka, kb) = if args.ignore_blanks {
+    let (ka, kb) = if blanks {
         (trim_leading_blanks(ka), trim_leading_blanks(kb))
     } else {
         (ka, kb)
     };
-    if args.numeric {
+    let ord = if numeric {
         leading_number(&String::from_utf8_lossy(ka))
             .partial_cmp(&leading_number(&String::from_utf8_lossy(kb)))
             .unwrap_or(Ordering::Equal)
-    } else if args.human_numeric {
+    } else if general {
+        general_number(&String::from_utf8_lossy(ka))
+            .partial_cmp(&general_number(&String::from_utf8_lossy(kb)))
+            .unwrap_or(Ordering::Equal)
+    } else if human {
         human_number(&String::from_utf8_lossy(ka))
             .partial_cmp(&human_number(&String::from_utf8_lossy(kb)))
             .unwrap_or(Ordering::Equal)
-    } else if args.ignore_case {
+    } else if fold {
         fold_key(ka).cmp(&fold_key(kb))
     } else {
         ka.cmp(kb)
-    }
+    };
+    if mods.reverse { ord.reverse() } else { ord }
+}
+
+/// Full floating-point value of `s` (leading blanks skip, scientific
+/// notation accepted); strings without a number are 0, like GNU -g.
+fn general_number(s: &str) -> f64 {
+    let text = s.trim_start_matches([' ', '\t', '\n']);
+    text.parse::<f64>().unwrap_or(0.0)
 }
 
 /// Full comparison used for ordering (sort and `-c`): falls back to a
@@ -299,19 +491,21 @@ fn trim_leading_blanks(bytes: &[u8]) -> &[u8] {
     &bytes[start..]
 }
 
-fn is_sorted(
+/// Index of the first line that breaks the (possibly reverse) order, like
+/// GNU `sort -c` reports; `None` when the input is ordered.
+fn first_disorder(
     lines: &[Line],
     key: Option<KeySpec>,
     separator: Option<char>,
     args: &cli::Args,
-) -> bool {
-    lines.windows(2).all(|w| {
+) -> Option<usize> {
+    lines.windows(2).position(|w| {
         let cmp = compare_lines(&w[0].raw, &w[1].raw, key, separator, args);
         if args.reverse {
             // Reverse-sorted means non-increasing.
-            cmp != Ordering::Less
+            cmp == Ordering::Less
         } else {
-            cmp != Ordering::Greater
+            cmp == Ordering::Greater
         }
     })
 }

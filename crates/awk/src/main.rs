@@ -70,6 +70,7 @@ impl OutHandle {
 struct PipeInput {
     child: std::process::Child,
     reader: std::io::BufReader<std::process::ChildStdout>,
+    read_state: ReadState,
     lines_read: usize,
     exit_status: Option<i32>,
 }
@@ -78,6 +79,7 @@ struct PipeInput {
 struct CoProcess {
     child: std::process::Child,
     writer: Option<std::process::ChildStdin>,
+    read_state: ReadState,
     reader: std::io::BufReader<std::process::ChildStdout>,
     lines_read: usize,
     exit_status: Option<i32>,
@@ -315,6 +317,7 @@ fn spawn_coprocess(cmd: &str) -> Result<CoProcess, String> {
         child,
         writer: Some(writer),
         reader: std::io::BufReader::new(stdout),
+        read_state: ReadState::default(),
         lines_read: 0,
         exit_status: None,
     })
@@ -339,7 +342,7 @@ fn coprocess_write(cmd: &str, payload: &[u8]) -> Result<(), String> {
     })
 }
 
-fn coprocess_getline(cmd: &str) -> (Value, String, Option<String>) {
+fn coprocess_getline(cmd: &str, rs: &str) -> (Value, String, Option<String>) {
     COPROCESSES.with(|pipes| {
         let mut map = pipes.borrow_mut();
         if !map.contains_key(cmd) {
@@ -350,12 +353,20 @@ fn coprocess_getline(cmd: &str) -> (Value, String, Option<String>) {
                 Err(e) => return (Value::Num(-1.0), String::new(), Some(e)),
             }
         }
-        let mut line = String::new();
-        let read = map
-            .get_mut(cmd)
-            .expect("coprocess just opened")
-            .reader
-            .read_line(&mut line);
+        let outcome = {
+            let pipe = map.get_mut(cmd).expect("coprocess just opened");
+            let kind = rs_kind(rs);
+            read_record(&mut pipe.reader, &kind, &mut pipe.read_state)
+        };
+        let read = match &outcome {
+            Ok(Some(_)) => Ok(1usize),
+            Ok(None) => Ok(0usize),
+            Err(_) => Err(std::io::Error::other("read failed")),
+        };
+        let line = match outcome {
+            Ok(Some(record)) => record.text,
+            _ => String::new(),
+        };
         match read {
             Ok(0) => {
                 let lines_read = map.get(cmd).map(|p| p.lines_read).unwrap_or(0);
@@ -405,7 +416,12 @@ fn coprocess_pipe_getline(
     target: Option<&str>,
     vars: &mut HashMap<String, String>,
 ) -> Value {
-    let (result, line, errno) = coprocess_getline(cmd);
+    let rs = vars.get("RS").cloned().unwrap_or_else(|| {
+        "
+"
+        .to_string()
+    });
+    let (result, line, errno) = coprocess_getline(cmd, &rs);
     if let Some(message) = errno {
         vars.insert("ERRNO".to_string(), message);
     }
@@ -1889,15 +1905,45 @@ fn eval_tokens(tokens: &[Token], vars: &mut HashMap<String, String>) -> Value {
 fn install_record(vars: &mut HashMap<String, String>, line: &str) {
     vars.insert("$0".to_string(), line.to_string());
     let fs = vars.get("FS").cloned().unwrap_or_else(|| " ".to_string());
-    let fields: Vec<&str> = if fs == " " {
-        line.split_whitespace().collect()
-    } else {
-        line.split(&fs).collect()
-    };
+    let fields = split_fields(line, &fs);
     vars.retain(|k, _| !(k.starts_with('$') && k != "$0"));
     vars.insert("NF".to_string(), fields.len().to_string());
     for (j, f) in fields.iter().enumerate() {
         vars.insert(format!("${}", j + 1), (*f).to_string());
+    }
+}
+
+/// gawk 5.4.0 field splitting: blank FS splits on whitespace runs, empty FS
+/// yields one field per character, a single-character FS splits on that
+/// literal character, and a longer FS is an ERE whose empty matches do not
+/// split (FS="." on "aXb" leaves one field).
+fn split_fields(line: &str, fs: &str) -> Vec<String> {
+    if fs == " " {
+        return line.split_whitespace().map(str::to_string).collect();
+    }
+    if fs.is_empty() {
+        return line.chars().map(String::from).collect();
+    }
+    if fs.chars().count() == 1 {
+        return line.split(fs).map(str::to_string).collect();
+    }
+    match compile_ere(fs) {
+        Ok(re) => {
+            let mut fields = Vec::new();
+            let mut last = 0usize;
+            for m in re.find_iter(line) {
+                if m.is_empty() {
+                    continue;
+                }
+                fields.push(line[last..m.start()].to_string());
+                last = m.end();
+            }
+            fields.push(line[last..].to_string());
+            fields
+        }
+        // An invalid ERE falls back to the literal string, like the historic
+        // behavior; gawk errors at assignment time instead.
+        Err(_) => line.split(fs).map(str::to_string).collect(),
     }
 }
 
@@ -1915,6 +1961,7 @@ fn spawn_pipe_input(cmd: &str) -> Result<PipeInput, String> {
     Ok(PipeInput {
         child,
         reader: std::io::BufReader::new(stdout),
+        read_state: ReadState::default(),
         lines_read: 0,
         exit_status: None,
     })
@@ -1922,7 +1969,7 @@ fn spawn_pipe_input(cmd: &str) -> Result<PipeInput, String> {
 
 /// Read one record from `cmd | getline`. The child is opened once per
 /// command string and reused until `close(cmd)` or program exit.
-fn getline_from_cmd(cmd: &str) -> (Value, String, Option<String>) {
+fn getline_from_cmd(cmd: &str, rs: &str) -> (Value, String, Option<String>) {
     PIPE_INPUTS.with(|pipes| {
         let mut map = pipes.borrow_mut();
         if !map.contains_key(cmd) {
@@ -1934,10 +1981,19 @@ fn getline_from_cmd(cmd: &str) -> (Value, String, Option<String>) {
             }
         }
 
-        let mut line = String::new();
-        let read = {
+        let outcome = {
             let pipe = map.get_mut(cmd).expect("pipe just opened");
-            pipe.reader.read_line(&mut line)
+            let kind = rs_kind(rs);
+            read_record(&mut pipe.reader, &kind, &mut pipe.read_state)
+        };
+        let read = match &outcome {
+            Ok(Some(_)) => Ok(1usize),
+            Ok(None) => Ok(0usize),
+            Err(_) => Err(std::io::Error::other("read failed")),
+        };
+        let line = match outcome {
+            Ok(Some(record)) => record.text,
+            _ => String::new(),
         };
         match read {
             Ok(0) => {
@@ -1986,7 +2042,12 @@ fn getline_from_cmd(cmd: &str) -> (Value, String, Option<String>) {
 /// `cmd | getline [var]`: update ERRNO on failure, then either assign the
 /// record to `var` (leaving `$0`/`NF` alone) or install it as the record.
 fn pipe_getline(cmd: &str, target: Option<&str>, vars: &mut HashMap<String, String>) -> Value {
-    let (result, line, errno) = getline_from_cmd(cmd);
+    let rs = vars.get("RS").cloned().unwrap_or_else(|| {
+        "
+"
+        .to_string()
+    });
+    let (result, line, errno) = getline_from_cmd(cmd, &rs);
     if let Some(message) = errno {
         vars.insert("ERRNO".to_string(), message);
     }
@@ -2178,11 +2239,7 @@ fn awk_sub(text: &str, re: &Regex, replacement: &str, global: bool) -> (String, 
 fn resplit_fields(vars: &mut HashMap<String, String>) {
     let line = vars.get("$0").cloned().unwrap_or_default();
     let fs = vars.get("FS").cloned().unwrap_or_else(|| " ".to_string());
-    let fields: Vec<&str> = if fs == " " {
-        line.split_whitespace().collect()
-    } else {
-        line.split(&fs).collect()
-    };
+    let fields = split_fields(&line, &fs);
     vars.retain(|k, _| !(k.starts_with('$') && k != "$0"));
     vars.insert("NF".to_string(), fields.len().to_string());
     for (j, f) in fields.iter().enumerate() {

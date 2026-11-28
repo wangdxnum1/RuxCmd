@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.23 — 差分扫描收敛：awk FS 多形态、uniq -s、wc 列对齐、sed y///z、sort -g/-k 修饰/-c 诊断(2026-11-28)
+
+- awk:FS 多形态——空串逐字符成字段、单字符字面切分、多字符按 ERE 切分（空匹配不切分，gawk 5.4.0 实测）；`cmd | getline` 与 `cmd |& getline` 的管道读入同样按 RS 切分（GNU 实测）；sub/gsub 与字段赋值重切分共用同一套规则。
+- uniq:新增 `-s/--skip-chars`（在 -f 之上跳过字节，GNU）。
+- wc:列对齐对齐 coreutils 8.32 compute_number_width——共享宽度 = 正则文件 stat 字节大小之和的位数（非实际计数），stdin/非正则输入最小 7，单操作数单列宽 1；首列无前导、列间单空格。
+- sed:新增 `y/from/to/` 逐字节转换（
+/	/ 与转义分隔符解码、首现字符优先、长度不等报 GNU 同款文案）与 `z` 清空模式空间（GNU 扩展）；未知命令改用 GNU 引号对 `` `X' ``。
+- sort:新增 `-g` 通用数值排序（完整浮点含科学计数法；与 -n/-h 互斥报 options '-gn' are incompatible）；`-k` 支持每键附加修饰符 n/g/h/f/b/r（与全局叠加、end 字段修饰符作用于整键、`-k2,1` 空键走后备比较），数字缺失/杂散字符/零字段号报 GNU 同款文案（退出 2）；`-c/-C` 逐行诊断（`sort: <操作数>:<行号>: disorder: <行>`，多操作数报 extra operand 退出 2），缺失文件 -c 报 open failed、其它模式报 cannot read。
+- 方法论:新增 scripts/difftest-scan.sh 系统化差分扫描（15 命令 × 参数组合，55 用例全绿）；本轮全部期望输出取自本机 GNU coreutils 8.32 / gawk 5.4.0 / sed 4.9 实测。
+
 ## 0.5.22 — awk RS 多形态/ENDFILE/BEGIN getline、六项缺陷修复(2026-11-28)
 
 - awk:RS 支持单字符、多字符 ERE（gawk 扩展）与 "" 段落模式；RT 保存匹配的分隔文本，三种形态与末记录/EOF 边界均按 gawk 5.4.0 实测对齐；RS 可运行中切换；CRLF 输入按 GNU 文本模式剥 `\r\n`，行内尾部空白保留。

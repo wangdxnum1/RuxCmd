@@ -8,7 +8,7 @@
 # for names that Windows or PowerShell already shadows; winget creates one
 # alias per file, so those commands are not exposed without the prefix.
 PackageIdentifier: wangdxnum1.RuxCmd
-PackageVersion: 0.5.22
+PackageVersion: 0.5.23
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -172,7 +172,7 @@ NestedInstallerFiles:
   - RelativeFilePath: bin\zip.exe
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/wangdxnum1/RuxCmd/releases/download/v0.5.22/ruxcmd-0.5.22-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/wangdxnum1/RuxCmd/releases/download/v0.5.23/ruxcmd-0.5.23-x86_64-pc-windows-msvc.zip
     InstallerSha256: 33F999B11E361BC8E7308AEFAD4E85ED54B2F69B04D3AE87C17828BC32D7AB3B
 ManifestType: installer
 ManifestVersion: 1.6.0

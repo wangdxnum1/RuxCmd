@@ -34,18 +34,17 @@ fn main() {
     };
     let mut exit_code = 0i32;
 
+    // GNU wc right-aligns every count column to one shared width (the digit
+    // count of the largest displayed number, including the total), with a
+    // single space between columns; for stdin the minimum width is 7
+    // (historic convention). All counts are collected before anything
+    // prints so the width covers the total row too.
+    let mut results: Vec<(Counts, String)> = Vec::new();
+
     if args.files.is_empty() {
         let stdin = std::io::stdin();
         match wc_reader(stdin.lock(), show_chars) {
-            Ok(counts) => print_counts(
-                &counts,
-                "",
-                show_lines,
-                show_words,
-                show_bytes,
-                show_chars,
-                show_max_line,
-            ),
+            Ok(counts) => results.push((counts, String::new())),
             Err(e) => {
                 eprintln!("wc: <stdin>: {}", e);
                 exit_code = 1;
@@ -65,34 +64,39 @@ fn main() {
                 }
             };
 
-            print_counts(
-                &counts,
-                &file_name,
-                show_lines,
-                show_words,
-                show_bytes,
-                show_chars,
-                show_max_line,
-            );
-
             total_counts.lines += counts.lines;
             total_counts.words += counts.words;
             total_counts.bytes += counts.bytes;
             total_counts.chars += counts.chars;
             total_counts.max_line_length = total_counts.max_line_length.max(counts.max_line_length);
+            results.push((counts, file_name));
         }
 
         if multiple_files {
-            print_counts(
-                &total_counts,
-                "total",
-                show_lines,
-                show_words,
-                show_bytes,
-                show_chars,
-                show_max_line,
-            );
+            results.push((total_counts, "total".to_string()));
         }
+    }
+
+    let column_width = compute_number_width(
+        &args.files,
+        show_lines,
+        show_words,
+        show_bytes,
+        show_chars,
+        show_max_line,
+    );
+
+    for (counts, name) in &results {
+        print_counts(
+            counts,
+            name,
+            show_lines,
+            show_words,
+            show_bytes,
+            show_chars,
+            show_max_line,
+            column_width,
+        );
     }
 
     use std::io::Write;
@@ -103,6 +107,73 @@ fn main() {
 fn wc_file(path: &Path, count_chars: bool) -> std::io::Result<Counts> {
     let file = fs::File::open(path)?;
     wc_reader(file, count_chars)
+}
+
+/// GNU wc sizes the shared count column from `stat` data, not from the
+/// counts themselves (coreutils 8.32 compute_number_width / get_input_fstatus):
+/// with a single operand and exactly one shown column the width is 1;
+/// otherwise regular files contribute their byte sizes, non-regular inputs
+/// (stdin, "-" operands, directories) force a minimum of 7, and the width is
+/// the digit count of that size sum. A missing first operand leaves it at 1.
+fn compute_number_width(
+    files: &[std::path::PathBuf],
+    show_lines: bool,
+    show_words: bool,
+    show_bytes: bool,
+    show_chars: bool,
+    show_max_line: bool,
+) -> usize {
+    let shown_columns = usize::from(show_lines)
+        + usize::from(show_words)
+        + usize::from(show_bytes)
+        + usize::from(show_chars)
+        + usize::from(show_max_line);
+    let operands: Vec<Option<&std::path::PathBuf>> = if files.is_empty() {
+        // No operands: one stdin-only input ("-"-like, non-regular).
+        vec![None]
+    } else {
+        files.iter().map(Some).collect()
+    };
+    if operands.len() == 1 && shown_columns == 1 {
+        // get_input_fstatus: one operand with one shown column is not
+        // stat'ed at all, so compute_number_width keeps its width of 1.
+        return 1;
+    }
+    let mut width = 1usize;
+    let mut minimum_width = 1usize;
+    let mut regular_total: u64 = 0;
+    for operand in &operands {
+        match operand {
+            None => minimum_width = 7,
+            Some(path) if path.as_os_str() == "-" => minimum_width = 7,
+            Some(path) => match std::fs::metadata(path) {
+                Ok(metadata) if metadata.is_file() => {
+                    regular_total = regular_total.saturating_add(metadata.len());
+                }
+                Ok(_) => minimum_width = 7,
+                // A failed operand contributes nothing (GNU still prints
+                // its error line; the width gate only looks at the first
+                // operand, which we mirror through the early return above
+                // and by leaving the running width untouched here).
+                Err(_) => {
+                    if std::ptr::eq(operand, operands.first().unwrap_or(&None)) {
+                        return 1;
+                    }
+                }
+            },
+        }
+    }
+    let mut total = regular_total;
+    if total == 0 {
+        // GNU: the loop `for (; 10 <= regular_total; ...)` starts width at 1,
+        // so zero contributes one digit. Mirror that and apply the minimum.
+        return width.max(minimum_width);
+    }
+    while 10 <= total {
+        width += 1;
+        total /= 10;
+    }
+    width.max(minimum_width)
 }
 
 /// Incremental UTF-8 character counter for `-m`.
@@ -260,6 +331,7 @@ fn wc_reader<R: Read>(reader: R, count_chars: bool) -> std::io::Result<Counts> {
     Ok(counts)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_counts(
     counts: &Counts,
     name: &str,
@@ -268,23 +340,28 @@ fn print_counts(
     show_bytes: bool,
     show_chars: bool,
     show_max_line: bool,
+    column_width: usize,
 ) {
     let mut output = Vec::new();
 
     if show_lines {
-        output.push(format!("{}", counts.lines));
+        output.push(format!("{:>width$}", counts.lines, width = column_width));
     }
     if show_words {
-        output.push(format!("{}", counts.words));
+        output.push(format!("{:>width$}", counts.words, width = column_width));
     }
     if show_bytes {
-        output.push(format!("{}", counts.bytes));
+        output.push(format!("{:>width$}", counts.bytes, width = column_width));
     }
     if show_chars {
-        output.push(format!("{}", counts.chars));
+        output.push(format!("{:>width$}", counts.chars, width = column_width));
     }
     if show_max_line {
-        output.push(format!("{}", counts.max_line_length));
+        output.push(format!(
+            "{:>width$}",
+            counts.max_line_length,
+            width = column_width
+        ));
     }
 
     if !output.is_empty() {

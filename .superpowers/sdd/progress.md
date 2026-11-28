@@ -41251,3 +41251,14 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 教训:BEGINFILE 内 nextfile 语句会先置共享 nextfile_requested 旗标,skip 路径必须同时清旗标,否则为被跳过文件误发一条 ENDFILE。
 - 版本 0.5.21 → 0.5.22;兼容表双语与 iteration-status 状态块(自 0.5.14 起过期)同步刷新。
 - 发布:v0.5.22 成功(run 46137386932,4 资产,notes 自动生成,ZIP SHA256 33f999b1…);同步步骤的 detached-HEAD 修复验证成功——fetch origin main + checkout -B main + 同步 + 提交(b88ca1a)全部自动化完成,但 push 认证失败:checkout 配置 persist-credentials: false(extraheader 在 post 步骤即被清除)。已改 persist-credentials: true 并手动收尾清单哈希;该修复下个版本端到端验证。教训:v0.5.21 的修复只解决了分支问题,凭据生命周期是第二层——发布链路的每一步都要在有凭据的前提下推演。
+
+
+## Round 43 差分扫描收敛：awk FS/管道 RS、uniq -s、wc 列对齐、sed y///z、sort -g/-k/-c + v0.5.23 (2026-11-28)
+- 方法论:新增 scripts/difftest-scan.sh——15 个核心命令 × 参数组合的系统化差分扫描（stdin 消费型用例的 STDIN_FILE 重定向、MSYS 路径显示归一化），55 用例全绿；本轮全部期望取自 /usr/bin GNU 实测（教训:探针曾调到 PATH 上安装的 RuxCmd sort，参照一律显式 /usr/bin 前缀）。
+- awk:FS 空串逐字符/单字符字面/多字符 ERE（空匹配不切分）；管道与协程 getline 按 RS 切分（PipeInput/CoProcess 加 ReadState，read_record 复用）；FS 字段重切分统一 split_fields。
+- uniq -s/--skip-chars（-f 之上跳字节，6 组合对齐）。
+- wc:列对齐按 coreutils 8.32 compute_number_width 源码——w=digits(正则文件 stat 大小之和)，stdin/非正则 min 7，单操作数单列 w=1；先收集后打印（宽度覆盖 total）。教训:对齐规则靠黑盒拟合三次失败后拉源码定案——"每列=右对齐 w + 列间单空格、首列无前导"。
+- sed:y/from/to/（转义解码、首现优先、长度不等报错位置=闭分隔符）+ z 清空（GNU 扩展）+ unknown command 引号对 `X'。
+- sort:-g（浮点、与 -n/-h 互斥报 options '-gn' are incompatible exit 2）；-k 附加修饰符 n/g/h/f/b/r（end 修饰符作用整键、-k2,1 空键、-k0 field number is zero、数字缺失两段式文案、杂散字符 stray character 文案，均 exit 2）；-c/-C 逐行诊断（GNU 8.32 无 "disorder detected" 尾行——最初探针被 PATH 上的 RuxCmd 旧版污染）+ extra operand exit 2 + open failed/cannot read 分模式文案。
+- 测试:uniq/wc/sed/sort 新增 31 项集成断言；workspace 全量（除四受限包）355 测试二进制全绿；difftest-scan 55 全绿；compat-check 127 项全绿。
+- 版本 0.5.22 → 0.5.23。
