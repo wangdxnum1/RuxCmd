@@ -26,6 +26,10 @@ pub struct Args {
     #[arg(long = "tag")]
     pub tag: bool,
 
+    /// With --check, exit nonzero for any improperly formatted line (GNU)
+    #[arg(long = "strict")]
+    pub strict: bool,
+
     /// DIGEST bits; must be a multiple of 8 and no longer than 512
     #[arg(
         short = 'l',

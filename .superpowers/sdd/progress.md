@@ -41225,3 +41225,14 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 发布自动化:bump-version.ps1 首次实跑成功——一条命令完成版本号推进（Cargo.toml + desktop + README ×2 + 清单）+ check-manifests 校验 + desktop Cargo.lock 更新；清单 hash 由 release.yml 自动同步步骤完成（无需手动操作——首次全自动化闭环）。
 - 版本 0.5.19 → 0.5.20;main @ e837f6c(hash 同步提交后最终 HEAD 5f8503c);清单 hash dc4bcbe4(CI 自动同步)。
 - 教训:忘 bump 版本号是 v0.5.20 首次 CI 失败根因——bump-version.ps1 已自动化此步骤。
+
+
+## Round 41 uniq/comm 分组与校验开关、sha 家族 --strict、dd conv 完整面 + v0.5.21 release (2026-11-28)
+- uniq:新增 -D/--all-repeated[=none/prepend/separate] 与 --group[=prepend/append/separate/both]，输出模型按 coreutils v8.32 uniq.c 三开关（output_unique/first_repeated/later_repeated）+ 分隔符逻辑实现；-D 短选项不带值（getopt 语义），-D 与 --all-repeated 同给时命令行最后一个生效（argv 扫描）；36 个 GNU 差分用例全对齐。修复 separate 首组分隔符误发与 -D+长选项组合被 clap 拒绝两处。
+- comm:新增 --check-order/--nocheck-order。修正默认排序校验门控——GNU 只在出现 unpairable 行之后才检查（此前对全可配对输入的乱序误报，如 comm inv inv）；实现 EOF 最后两行复检（GNU fill_up 语义）；--check-order 检出乱序立即 exit 1（无结尾诊断）；--total 汇总行移到结尾诊断之前；stderr 告警前先 flush stdout 保持与参照相同的合并流序。13 个 GNU 差分用例全对齐。
+- md5sum/sha1sum/sha256sum/sha512sum/b2sum:新增 --strict（improperly formatted 行含空行使退出码 1）；修正告警语义——此前静默跳过非法行、告警全局汇总一次，现按 GNU 逐清单文件发出 improper → mismatch → unreadable（多清单实测 GNU 每文件各发一次）。
+- dd:conv 新增 swab（奇数尾字节结转跨块、count 停止时也冲刷——实测确认）、block/unblock（+cbs 操作数；记录跨 ibs 边界、超长行截断、unblock 去尾空格补换行；未给 cbs 直通）并补齐 block+unblock、lcase+ucase 冲突报错（此前同给静默偏 ucase）；转换顺序固化为 sync → swab → block/unblock → ucase/lcase → 表（全部探针实测）。31 个 GNU 差分用例全对齐。
+- 测试:新增 84 项集成测试（uniq 19、comm 8、dd 22、sha 家族 5×7）；workspace 全量测试（排除 chmod/chown/nohup/traceroute 四个受限包）全绿；clippy -D warnings、fmt、compat-check（127 项选项核对）、check-manifests 全过。
+- 教训1:本机沙盒会话对 %TEMP% 的 tempfile 创建拒绝（受限令牌），TMP 重定向到 workspace 内 target/test-tmp 后全量测试可跑；与 Round 35 的四包失败同源但现象面更大。
+- 教训2:compat-check 校验的是 target/<triple>/release 下的产物（workspace.metadata.ruxcmd.target），本地 cargo build --release 产出在 target/release，改表后需按 triple 重建受影响包。
+- 版本 0.5.20 → 0.5.21（bump-version.ps1 第二次实跑，desktop Cargo.lock cargo update 同步）。

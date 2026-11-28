@@ -9,6 +9,8 @@ pub struct Args {
     pub quiet: bool,
     pub status: bool,
     pub tag: bool,
+    /// With --check, exit nonzero for any improperly formatted line (GNU).
+    pub strict: bool,
     /// Resolved checksum mode: true = binary (`*` separator).  When both
     /// -b and -t appear, the last one on the command line wins (GNU).
     pub binary: bool,
@@ -63,6 +65,12 @@ pub fn parse_args() -> Args {
                 .help("Create a BSD-style checksum (\"SHA1 (file) = hash\")"),
         )
         .arg(
+            Arg::new("strict")
+                .long("strict")
+                .action(ArgAction::SetTrue)
+                .help("With --check, exit nonzero for any improperly formatted checksum lines"),
+        )
+        .arg(
             Arg::new("binary")
                 .short('b')
                 .long("binary")
@@ -102,6 +110,7 @@ pub fn parse_args() -> Args {
         quiet: matches.get_flag("quiet"),
         status: matches.get_flag("status"),
         tag: matches.get_flag("tag"),
+        strict: matches.get_flag("strict"),
         binary,
         mode_explicit: binary_given || text_given,
         files: matches

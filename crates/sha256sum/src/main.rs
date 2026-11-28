@@ -31,6 +31,7 @@ fn main() {
     };
     let mut failures = 0;
     let mut mismatches = 0;
+    let mut improperly_formatted = 0;
     for path in files {
         let name = path.to_string_lossy();
         let result = if args.check {
@@ -39,40 +40,61 @@ fn main() {
             } else {
                 File::open(&path).map(|f| Box::new(BufReader::new(f)) as Box<dyn Read>)
             };
-            reader
-                .and_then(|reader| check_hash_reader(reader, &args, &mut mismatches, &mut failures))
+            reader.and_then(|reader| check_hash_reader(reader, &args))
         } else {
             let hash = if name == "-" {
                 compute_hash(io::stdin())
             } else {
                 File::open(&path).and_then(|f| compute_hash(BufReader::new(f)))
             };
-            hash.map(|hash| print_hash(&name, &hash, args.tag, args.zero, args.binary))
+            hash.map(|hash| {
+                print_hash(&name, &hash, args.tag, args.zero, args.binary);
+                (0, 0, 0)
+            })
         };
-        if let Err(error) = result {
-            if !args.status {
-                eprintln!("sha256sum: {name}: {error}");
+        match result {
+            // GNU emits the summary warnings right after each manifest file,
+            // in the order improperly formatted, mismatched, could-not-read.
+            Ok((improper, mismatched, unreadable)) => {
+                improperly_formatted += improper;
+                mismatches += mismatched;
+                failures += unreadable;
+                if args.check && !args.status {
+                    if improper > 0 {
+                        eprintln!(
+                            "sha256sum: WARNING: {} line{} {} improperly formatted",
+                            improper,
+                            if improper == 1 { "" } else { "s" },
+                            if improper == 1 { "is" } else { "are" }
+                        );
+                    }
+                    if mismatched > 0 {
+                        eprintln!(
+                            "sha256sum: WARNING: {} computed checksum{} did NOT match",
+                            mismatched,
+                            if mismatched == 1 { "" } else { "s" }
+                        );
+                    }
+                    if unreadable > 0 {
+                        eprintln!(
+                            "sha256sum: WARNING: {} listed file{} could not be read",
+                            unreadable,
+                            if unreadable == 1 { "" } else { "s" }
+                        );
+                    }
+                }
             }
-            failures += 1;
+            Err(error) => {
+                if !args.status {
+                    eprintln!("sha256sum: {name}: {error}");
+                }
+                failures += 1;
+            }
         }
     }
-    if args.check && !args.status {
-        if mismatches > 0 {
-            eprintln!(
-                "sha256sum: WARNING: {} computed checksum{} did NOT match",
-                mismatches,
-                if mismatches == 1 { "" } else { "s" }
-            );
-        }
-        if failures > 0 {
-            eprintln!(
-                "sha256sum: WARNING: {} listed file{} could not be read",
-                failures,
-                if failures == 1 { "" } else { "s" }
-            );
-        }
-    }
-    if failures + mismatches > 0 {
+    // GNU --strict: improperly formatted lines make the check exit nonzero,
+    // even when every well-formed entry passed.
+    if (args.strict && improperly_formatted > 0) || failures + mismatches > 0 {
         std::process::exit(1);
     }
 }
@@ -154,18 +176,22 @@ fn parse_checksum(line: &str) -> Option<(&str, String)> {
     Some((digest, name))
 }
 
+/// Returns (improperly formatted lines, mismatched sums, unreadable files).
+/// Blank and whitespace-only lines count as improperly formatted, like GNU.
 fn check_hash_reader<R: Read>(
     mut reader: R,
     args: &cli::Args,
-    mismatches: &mut usize,
-    failures: &mut usize,
-) -> io::Result<()> {
+) -> io::Result<(usize, usize, usize)> {
     let mut content = String::new();
     reader.read_to_string(&mut content)?;
     let content = content.strip_prefix('\u{FEFF}').unwrap_or(&content);
     let mut valid_entries = 0;
+    let mut improper = 0;
+    let mut mismatches = 0;
+    let mut failures = 0;
     for line in content.lines() {
         let Some((expected, filename)) = parse_checksum(line) else {
+            improper += 1;
             continue;
         };
         valid_entries += 1;
@@ -184,14 +210,14 @@ fn check_hash_reader<R: Read>(
                 if !args.status {
                     println!("{filename}: FAILED");
                 }
-                *mismatches += 1;
+                mismatches += 1;
             }
             Err(error) => {
                 if !args.status {
                     eprintln!("sha256sum: {filename}: {error}");
                     println!("{filename}: FAILED open or read");
                 }
-                *failures += 1;
+                failures += 1;
             }
         }
     }
@@ -200,7 +226,7 @@ fn check_hash_reader<R: Read>(
             "no properly formatted SHA256 checksum lines found",
         ));
     }
-    Ok(())
+    Ok((improper, mismatches, failures))
 }
 
 #[cfg(test)]

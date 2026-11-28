@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.21 — uniq/comm 分组与排序校验开关、sha 家族 --strict、dd conv 完整面(2026-11-28)
+
+- uniq:新增 `-D/--all-repeated[=none/prepend/separate]`（打印重复组全部成员，prepend/separate 分隔组，-z 时分隔符为 NUL；-u 组合时打印组首之外的成员）与 `--group[=prepend/append/separate/both]`（打印全部行并按组分隔，空输入无分隔行，末行缺换行时补齐）；`-D -c` 与 `--group`×过滤器按 GNU 报错，非法方法名报 invalid argument 退出 1，`-D` 与 `--all-repeated` 同给时最后一个生效。期望输出全部以 MSYS2 GNU coreutils 8.32 实测为准。
+- comm:新增 `--check-order`/`--nocheck-order`。排序校验修正为 GNU 三态语义——默认只在出现 unpairable 行之后检查（此前对全可配对输入的乱序会误报），`--check-order` 无条件检查且检出即退出，文件结束时对最后两行复检；`--total` 汇总行改在结尾诊断之前输出（与 GNU 顺序一致）。
+- md5sum/sha1sum/sha256sum/sha512sum/b2sum:新增 `--strict`——校验模式遇到 improperly formatted 行（含空行）退出 1。同时修正告警语义：此前静默跳过非法行且告警全局汇总一次，现按 GNU 逐清单文件发出 improper → mismatch → unreadable 告警（GNU 8.32 实测）。
+- dd:conv 新增 `swab`（奇数尾字节结转跨块、结束/count 停止时冲刷）、`block`/`unblock`（+`cbs=` 操作数：定长记录转换、记录跨 ibs 边界、超长行截断、unblock 去尾空格补换行；未给 cbs 为直通）并补齐冲突检查——`block`+`unblock`、`lcase`+`ucase` 同给报错（此前 ucase/lcase 同给静默以 ucase 为准）。转换顺序固化为 sync → swab → block/unblock → ucase/lcase → 表（探针实测）。
+
 ## 0.5.20 — sort -b/-s/-C 新选项(2026-11-14)
 
 - sort:新增 `-b/--ignore-leading-blanks`（比较前跳过前导空格）、`-s/--stable`（等值行保留输入顺序，禁用末行逐字节后备比较）、`-C/--check-silent`（类似 -c 但无诊断输出，仅退出码）。

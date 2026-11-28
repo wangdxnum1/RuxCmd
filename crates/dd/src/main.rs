@@ -26,7 +26,9 @@ Copy a file, converting and formatting according to the operands.\n\n\
   seek=N      skip N obs-sized blocks in the output\n\
   skip=N      skip N ibs-sized blocks in the input\n\
   status=LEVEL  none | noxfer\n\
-  conv=LIST   notrunc, sync, fullblock, nocreat, noerror, ucase, lcase\n\
+  cbs=BYTES   conversion record size for conv=block/unblock\n\
+  conv=LIST   notrunc, sync, fullblock, nocreat, noerror, swab, block,\n\
+              unblock, ucase, lcase\n\
   iflag=LIST  fullblock (accumulate full input blocks, as conv=fullblock)\n\n\
 N may be followed by c (1), w (2), b (512), kB (1000), K (1024), MB, M, GB, G.";
 
@@ -82,6 +84,14 @@ struct Opts {
     no_trunc: bool,
     sync_pad: bool,
     no_error: bool,
+    swab: bool,
+    /// conv=block: newline-delimited records become cbs-sized space-padded
+    /// records; overlong lines are truncated.
+    block: bool,
+    /// conv=unblock: cbs-sized records lose their trailing spaces and gain a
+    /// newline.
+    unblock: bool,
+    cbs: u64,
     ucase: bool,
     lcase: bool,
     /// conv=ascii/ebcdic/ibm; mutually exclusive like GNU dd.
@@ -142,8 +152,35 @@ fn apply_operand(opts: &mut Opts, arg: &str) {
                     "fullblock" => opts.full_block = true,
                     "nocreat" => opts.no_creat = true,
                     "noerror" => opts.no_error = true,
-                    "ucase" => opts.ucase = true,
-                    "lcase" => opts.lcase = true,
+                    "swab" => opts.swab = true,
+                    "block" => {
+                        if opts.unblock {
+                            eprintln!("dd: cannot combine block and unblock");
+                            std::process::exit(1);
+                        }
+                        opts.block = true;
+                    }
+                    "unblock" => {
+                        if opts.block {
+                            eprintln!("dd: cannot combine block and unblock");
+                            std::process::exit(1);
+                        }
+                        opts.unblock = true;
+                    }
+                    "ucase" => {
+                        if opts.lcase {
+                            eprintln!("dd: cannot combine lcase and ucase");
+                            std::process::exit(1);
+                        }
+                        opts.ucase = true;
+                    }
+                    "lcase" => {
+                        if opts.ucase {
+                            eprintln!("dd: cannot combine lcase and ucase");
+                            std::process::exit(1);
+                        }
+                        opts.lcase = true;
+                    }
                     "ascii" => set_conversion(opts, Conversion::Ascii),
                     "ebcdic" => set_conversion(opts, Conversion::Ebcdic),
                     "ibm" => set_conversion(opts, Conversion::Ibm),
@@ -155,6 +192,7 @@ fn apply_operand(opts: &mut Opts, arg: &str) {
                 }
             }
         }
+        "cbs" => opts.cbs = parse_size(value),
         "iflag" => {
             for flag in value.split(',') {
                 match flag {
@@ -253,6 +291,13 @@ fn run_copy(opts: &Opts) -> Result<Stats, String> {
     let mut written_this_block = 0u64;
     let mut block = vec![0u8; ibs as usize];
     let mut blocks_copied: u64 = 0;
+    let mut swab_carry: Option<u8> = None;
+    let mut converter = if (opts.block || opts.unblock) && opts.cbs > 0 {
+        Some(RecordConverter::new(opts.block, opts.cbs as usize))
+    } else {
+        None
+    };
+    let mut converted: Vec<u8> = Vec::new();
 
     loop {
         if let Some(limit) = opts.count
@@ -276,49 +321,197 @@ fn run_copy(opts: &Opts) -> Result<Stats, String> {
         } else {
             stats.partial_in += 1;
         }
-        if opts.ucase {
-            block[..got].make_ascii_uppercase();
-        } else if opts.lcase {
-            block[..got].make_ascii_lowercase();
-        }
-        if let Some(conversion) = opts.conversion {
-            let table = match conversion {
-                Conversion::Ascii => conv_tables::EBCDIC_TO_ASCII,
-                Conversion::Ebcdic => conv_tables::ASCII_TO_EBCDIC,
-                Conversion::Ibm => conv_tables::ASCII_TO_IBM,
-            };
-            for b in &mut block[..got] {
-                *b = table[*b as usize];
-            }
-        }
+        // Conversion order probe-verified against GNU dd 8.32: conv=sync
+        // pads the input block first, then conv=swab (its odd trailing byte
+        // is carried into the next block), then conv=block/unblock, then the
+        // case and table conversions.
         if opts.sync_pad && got < block.len() {
             for b in &mut block[got..] {
                 *b = 0;
             }
             got = block.len();
         }
-
-        // Write through the obs window.
-        let mut offset = 0usize;
-        while offset < got {
-            let take = (obs as usize - written_this_block as usize).min(got - offset);
-            output
-                .write_all(&block[offset..offset + take])
-                .map_err(|e| format!("write error: {e}"))?;
-            offset += take;
-            written_this_block += take as u64;
-            stats.bytes += take as u64;
-            if written_this_block == obs {
-                stats.full_out += 1;
-                written_this_block = 0;
+        converted.clear();
+        if opts.swab {
+            let mut payload = Vec::with_capacity(got as usize + 1);
+            if let Some(carry) = swab_carry.take() {
+                payload.push(carry);
             }
+            payload.extend_from_slice(&block[..got]);
+            let len = payload.len();
+            for i in 0..len / 2 {
+                payload.swap(2 * i, 2 * i + 1);
+            }
+            if len % 2 == 1 {
+                swab_carry = payload.pop();
+            }
+            if let Some(recorder) = converter.as_mut() {
+                recorder.feed(&payload, &mut converted);
+            } else {
+                converted.extend_from_slice(&payload);
+            }
+        } else if let Some(recorder) = converter.as_mut() {
+            recorder.feed(&block[..got], &mut converted);
+        } else {
+            converted.extend_from_slice(&block[..got]);
         }
+        apply_byte_conversions(opts, &mut converted);
+        write_window(
+            &mut output,
+            &mut written_this_block,
+            &mut stats,
+            obs,
+            &converted,
+        )?;
+    }
+    // GNU flushes the pending swab byte and any pending conversion record
+    // when copying ends, including at a count limit.
+    converted.clear();
+    if let Some(carry) = swab_carry.take() {
+        if let Some(recorder) = converter.as_mut() {
+            recorder.feed(&[carry], &mut converted);
+            recorder.finish(&mut converted);
+        } else {
+            converted.push(carry);
+        }
+    } else if let Some(recorder) = converter.as_mut() {
+        recorder.finish(&mut converted);
+    }
+    if !converted.is_empty() {
+        apply_byte_conversions(opts, &mut converted);
+        write_window(
+            &mut output,
+            &mut written_this_block,
+            &mut stats,
+            obs,
+            &converted,
+        )?;
     }
     if written_this_block > 0 {
         stats.partial_out += 1;
     }
     output.flush().map_err(|e| format!("write error: {e}"))?;
     Ok(stats)
+}
+
+/// conv=block/unblock reshape the byte stream into fixed cbs-sized records;
+/// records span ibs block boundaries, like GNU dd.
+struct RecordConverter {
+    block: bool,
+    cbs: usize,
+    record: Vec<u8>,
+    /// conv=block: set while discarding the remainder of an overlong line.
+    skipping: bool,
+}
+
+impl RecordConverter {
+    fn new(block: bool, cbs: usize) -> Self {
+        Self {
+            block,
+            cbs,
+            record: Vec::new(),
+            skipping: false,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        for &byte in bytes {
+            if self.block {
+                if byte == b'\n' {
+                    if !self.skipping {
+                        self.flush_record(out);
+                    }
+                    self.skipping = false;
+                } else if !self.skipping {
+                    self.record.push(byte);
+                    if self.record.len() == self.cbs {
+                        out.append(&mut self.record);
+                        self.skipping = true;
+                    }
+                }
+            } else {
+                self.record.push(byte);
+                if self.record.len() == self.cbs {
+                    self.emit_unblocked(out);
+                }
+            }
+        }
+    }
+
+    /// Flushes whatever the final input block left pending.
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        if self.block {
+            if !self.skipping && !self.record.is_empty() {
+                self.flush_record(out);
+            }
+        } else if !self.record.is_empty() {
+            self.emit_unblocked(out);
+        }
+        self.record.clear();
+        self.skipping = false;
+    }
+
+    /// conv=block: pad the record with spaces to cbs.
+    fn flush_record(&mut self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.record);
+        out.resize(out.len() + (self.cbs - self.record.len()), b' ');
+        self.record.clear();
+    }
+
+    /// conv=unblock: strip trailing spaces, append a newline.
+    fn emit_unblocked(&mut self, out: &mut Vec<u8>) {
+        let mut end = self.record.len();
+        while end > 0 && self.record[end - 1] == b' ' {
+            end -= 1;
+        }
+        out.extend_from_slice(&self.record[..end]);
+        out.push(b'\n');
+        self.record.clear();
+    }
+}
+
+/// The byte-level conversions that run after swab/block/unblock: case first,
+/// then the ebcdic table, matching GNU dd's fixed conversion order.
+fn apply_byte_conversions(opts: &Opts, data: &mut [u8]) {
+    if opts.ucase {
+        data.make_ascii_uppercase();
+    } else if opts.lcase {
+        data.make_ascii_lowercase();
+    }
+    if let Some(conversion) = opts.conversion {
+        let table = match conversion {
+            Conversion::Ascii => conv_tables::EBCDIC_TO_ASCII,
+            Conversion::Ebcdic => conv_tables::ASCII_TO_EBCDIC,
+            Conversion::Ibm => conv_tables::ASCII_TO_IBM,
+        };
+        for b in data.iter_mut() {
+            *b = table[*b as usize];
+        }
+    }
+}
+
+fn write_window(
+    output: &mut OutTarget,
+    written_this_block: &mut u64,
+    stats: &mut Stats,
+    obs: u64,
+    data: &[u8],
+) -> Result<(), String> {
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let take = (obs as usize - *written_this_block as usize).min(data.len() - offset);
+        output
+            .write_all(&data[offset..offset + take])
+            .map_err(|e| format!("write error: {e}"))?;
+        offset += take;
+        *written_this_block += take as u64;
+        stats.bytes += take as u64;
+        if *written_this_block == obs {
+            stats.full_out += 1;
+            *written_this_block = 0;
+        }
+    }
+    Ok(())
 }
 
 enum OutTarget {
