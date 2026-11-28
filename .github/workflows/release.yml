@@ -123,6 +123,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The job checks out the release tag (detached HEAD), which has no
+          # local main branch — switch to the real main tip first so the
+          # manifest sync commit can be pushed (dist/ artifacts are untracked
+          # and survive the checkout).
+          git fetch origin main
+          git checkout -B main origin/main
           $sha = ((Get-Content dist/*.zip.sha256 -TotalCount 1) -split '\s+')[0].Trim()
           if ($sha -notmatch '^[0-9a-fA-F]{64}$') { throw "Invalid SHA256: '$sha'" }
           pwsh -NoProfile -File scripts/sync-manifest-hash.ps1 -ZipSha256 $sha

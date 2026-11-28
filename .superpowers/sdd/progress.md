@@ -41237,3 +41237,5 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 教训2:compat-check 校验的是 target/<triple>/release 下的产物（workspace.metadata.ruxcmd.target），本地 cargo build --release 产出在 target/release，改表后需按 triple 重建受影响包。
 - 版本 0.5.20 → 0.5.21（bump-version.ps1 第二次实跑，desktop Cargo.lock cargo update 同步）。
 - 教训3:v0.5.21 首次 CI 失败根因——md5sum strict 测试镜像时算法名替换模式先于 sha256→algo 名替换执行导致失配,事后只补了 sha1sum/sha512sum 漏了 md5sum;本地首轮四包混跑时按 cargo 依赖图排序误读"首位通过=md5sum 通过"。修正后逐包复验(5×7 全绿)。tag -f 移动到修复提交后重触发。
+- 发布:v0.5.21 成功(run 46112225068,notes 自动生成,4 资产,ZIP SHA256 205d50c3…);首次 Release run(46110164371)因 md5sum strict 测试期望串错误失败,修复后移 tag 重触发;发布后"Sync manifest hashes"步骤失败——根因为 tag 检出 detached HEAD 下 `git push origin main` 报 src refspec main does not match any(该步骤自 v0.5.15 引入后首次真正走到推送分支:此前版本的清单提交实际都是本地手动收尾产生的)。已手动执行 sync-manifest-hash.ps1 + check-manifests + 提交推送(92cb87e)完成收尾,并在 release.yml 中加 `git fetch origin main && git checkout -B main origin/main` 修复——下个版本验证端到端自动化。
+- 版本 0.5.20 → 0.5.21;main @ 92cb87e;清单 hash 205d50c3。
