@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.22 — awk RS 多形态/ENDFILE/BEGIN getline、六项缺陷修复(2026-11-28)
+
+- awk:RS 支持单字符、多字符 ERE（gawk 扩展）与 "" 段落模式；RT 保存匹配的分隔文本，三种形态与末记录/EOF 边界均按 gawk 5.4.0 实测对齐；RS 可运行中切换；CRLF 输入按 GNU 文本模式剥 `\r\n`，行内尾部空白保留。
+- awk:新增 BEGINFILE/ENDFILE 伪规则——逐文件触发（空文件与 stdin 亦然）、FILENAME 逐记录更新；BEGINFILE 中 ERRNO 持打开错误，`nextfile` 跳过文件（无其 ENDFILE、退出码不变），不处理则为致命退出 2；`nextfile` 在 BEGIN/END/ENDFILE 与 `next` 在 BEGIN/BEGINFILE/ENDFILE 中按 gawk 报解析错误。
+- awk:BEGIN 阶段的 getline 读取首条主输入记录（`getline var` 只赋变量），无输入返回 0，首操作数打不开为致命退出 2，并触发 BEGINFILE（gawk）。
+- awk:表达式级赋值 `var = expr` 生效——模式位置的 `FS="," { ... }` 惯用法与链式 `x=y=1`；与 gawk 一致，字段在记录读入时切分，模式中的 FS 赋值从下一条记录生效。
+- awk 修复六项既有缺陷:print 参数列表以函数调用结尾时闭括号被截断（未加花括号的循环体）、function 定义向 stderr 输出 DBGParsed 调试行、解析错误双 `awk:` 前缀、主输入记录尾部空白被吞、赋值型模式 `FS="," { ... }` 被拆成裸变量默认 print、文件错误消息本地化（改为 C 风格 strerror 文案）。
+
 ## 0.5.21 — uniq/comm 分组与排序校验开关、sha 家族 --strict、dd conv 完整面(2026-11-28)
 
 - uniq:新增 `-D/--all-repeated[=none/prepend/separate]`（打印重复组全部成员，prepend/separate 分隔组，-z 时分隔符为 NUL；-u 组合时打印组首之外的成员）与 `--group[=prepend/append/separate/both]`（打印全部行并按组分隔，空输入无分隔行，末行缺换行时补齐）；`-D -c` 与 `--group`×过滤器按 GNU 报错，非法方法名报 invalid argument 退出 1，`-D` 与 `--all-repeated` 同给时最后一个生效。期望输出全部以 MSYS2 GNU coreutils 8.32 实测为准。

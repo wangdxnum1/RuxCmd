@@ -10,16 +10,16 @@
 - 逐轮执行记录：[旧台账](../.superpowers/sdd/progress.md)（Round 26–34 覆盖 0.5.2–0.5.10）。
 - 发布基线稳定化的原始设计与计划：[设计](superpowers/specs/2026-11-07-release-baseline-design.md)、[实施计划](superpowers/plans/2026-11-07-release-baseline.md)。
 
-## 当前状态（2026-11-10）
+## 当前状态（2026-11-28）
 
 | 项目 | 值 |
 | --- | --- |
-| 套件版本 | **0.5.14**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
-| 最新发布 | **v0.5.13** 已成功发布；**v0.5.14** 为升级链路稳定性与安装结构整理版本（无 CLI 变更），走 GitHub Actions Release workflow 发布四资产 |
-| HEAD | 本次发布提交（tag `v0.5.14` 指向它）；此前基线为 `c4a0e7d`（v0.5.13 清单哈希同步提交） |
+| 套件版本 | **0.5.22**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
+| 最新发布 | **v0.5.21** 已成功发布（uniq 分组扩展、comm 校验开关、sha 家族 `--strict`、dd conv 完整面）；**v0.5.22** 为 awk 记录层与伪规则版本，走 GitHub Actions Release workflow 发布四资产 |
+| 发布自动化 | v0.5.15 引入的发布后清单哈希自动同步步骤在 v0.5.21 首次真正走到推送分支即暴露 detached-HEAD 缺陷（`git push origin main` 无本地 main），已修复——同步提交现基于 `origin/main` 落盘；v0.5.22 起验证端到端自动化 |
 | 命令 / 包 | 145 个 crate → 142 个独立可执行文件 |
-| 质量 | 约 1740 项 Rust 测试；两个 push CI（42383742043 / 42383815911）与 Release 全量 Verify 全绿（fmt / clippy -D warnings / 测试 / release 编译 / compat-check / check-manifests / 冒烟 / 行为检查 / 脚本测试 / difftest） |
-| 发布产物 | ZIP SHA256 `e90ab189…42226c7045`、setup EXE SHA256 `a7b30d64…1d7965eeb17`；`.zip.sha256` sidecar 与 GitHub asset digest 已独立比对一致，清单哈希同步至 `e90ab189…` |
+| 质量 | 全量 Rust 测试（排除 chmod/chown/nohup/traceroute 四个沙盒受限包）+ clippy `-D warnings` + compat-check + check-manifests 全绿；GNU 逐字节差分用例按命令建电池（uniq 36、comm 13、dd 31、awk RS 16、awk 伪规则 14 等） |
+| 方向 | 分发落地（winget/scoop 提交、文档站）按维护者决定暂缓，当前以稳定性与 GNU 移植准确性为轴 |
 
 当日（2026-11-07）连续发布 **11 个版本**（v0.5.0 → v0.5.10），随后以 0.5.11 收口文档与进度。主要增量均为 GNU 逐字节对齐与基建：
 

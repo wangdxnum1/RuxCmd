@@ -41239,3 +41239,14 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 教训3:v0.5.21 首次 CI 失败根因——md5sum strict 测试镜像时算法名替换模式先于 sha256→algo 名替换执行导致失配,事后只补了 sha1sum/sha512sum 漏了 md5sum;本地首轮四包混跑时按 cargo 依赖图排序误读"首位通过=md5sum 通过"。修正后逐包复验(5×7 全绿)。tag -f 移动到修复提交后重触发。
 - 发布:v0.5.21 成功(run 46112225068,notes 自动生成,4 资产,ZIP SHA256 205d50c3…);首次 Release run(46110164371)因 md5sum strict 测试期望串错误失败,修复后移 tag 重触发;发布后"Sync manifest hashes"步骤失败——根因为 tag 检出 detached HEAD 下 `git push origin main` 报 src refspec main does not match any(该步骤自 v0.5.15 引入后首次真正走到推送分支:此前版本的清单提交实际都是本地手动收尾产生的)。已手动执行 sync-manifest-hash.ps1 + check-manifests + 提交推送(92cb87e)完成收尾,并在 release.yml 中加 `git fetch origin main && git checkout -B main origin/main` 修复——下个版本验证端到端自动化。
 - 版本 0.5.20 → 0.5.21;main @ 92cb87e;清单 hash 205d50c3。
+
+
+## Round 42 awk RS 多形态/ENDFILE/BEGIN getline + 六项缺陷修复 + v0.5.22 release (2026-11-28)
+- awk:RS 支持单字符/多字符 ERE/"" 段落模式,RT 按形态设置(末记录空、段落 EOF=末行换行+空行),流式读取(内存不随输入增长,regex 路径增量缓冲跨调用持久化);RS 可运行中切换;CRLF 按文本模式剥 \r\n。FILENAME 逐记录更新。
+- awk:BEGINFILE/ENDFILE 逐文件触发(空文件/stdin 亦然),BEGINFILE 的 ERRNO+nextfile 跳过语义与 gawk 一致(nextfile 合法、next 解析错误、不处理则致命 exit 2);BEGIN 阶段 getline 读首条主输入(Getline var 只赋变量),首操作数打不开致命 exit 2,并触发 BEGINFILE。实现经事件化游标(Record/FileEnded/Beginfile 步骤),钩子在游标借用外执行以允许钩内 getline。
+- awk:表达式级赋值 var = expr(模式位置 FS="," 惯用法、链式 x=y=1);与 gawk 一致,模式中的 FS 赋值从下一条记录生效(字段在记录读入时切分)。
+- 六项既有缺陷修复:args_extent 在 paren=false 时把以函数调用结尾的 print 参数列表闭括号截掉(未加花括号循环体 print ... length(x) 坍缩为裸变量)、DBGParsed 调试行泄漏到 stderr、解析错误双 awk: 前缀、主输入记录尾部空白被 trim_end 吞掉、赋值型模式 FS="," {…} 被拆成裸变量默认 print(expr_end 不把 Assign 纳入表达式)、文件错误消息本地化(改 C 风格 strerror 文案)。
+- 测试:新增 23 项集成测试(records_endfile.rs);GNU 差分电池 RS 16 + 伪规则 14 全对齐;workspace 全量测试(除四受限包)355 测试二进制全绿。
+- 已接受的分歧:gawk 的 "cmd. line:N" 位置前缀不输出(消息正文与退出码一致);管道/协程读入不做 RS 切分(未实测 gawk 该行为)。
+- 教训:BEGINFILE 内 nextfile 语句会先置共享 nextfile_requested 旗标,skip 路径必须同时清旗标,否则为被跳过文件误发一条 ENDFILE。
+- 版本 0.5.21 → 0.5.22;兼容表双语与 iteration-status 状态块(自 0.5.14 起过期)同步刷新。

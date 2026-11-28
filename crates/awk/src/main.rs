@@ -5,7 +5,7 @@ use regex::Regex;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 
 /// Separator between an array name and its element key inside the variable
 /// store, so arrays cannot collide with scalar variables.
@@ -16,7 +16,7 @@ const ARRAY_SEP: &str = "\u{1}";
 /// whole file; memory stays bounded by one line.
 struct GetlineSource {
     reader: BufReader<File>,
-    buffer: String,
+    read_state: ReadState,
 }
 
 type GetlineSources = std::cell::RefCell<HashMap<String, GetlineSource>>;
@@ -539,27 +539,38 @@ fn main() {
     vars.insert("NR".to_string(), "0".to_string());
     vars.insert("FNR".to_string(), "0".to_string());
     vars.insert("NF".to_string(), "0".to_string());
+    vars.insert("RT".to_string(), String::new());
+
+    // The cursor exists before BEGIN so a BEGIN-stage `getline` reads the
+    // first record of the first operand (gawk); a missing file there is fatal.
+    MAIN_INPUT.with(|input| {
+        *input.borrow_mut() = MainInput::new(&args);
+    });
+
+    // BEGINFILE/ENDFILE bodies are installed before BEGIN so a BEGIN-stage
+    // getline that opens the first operand still fires BEGINFILE (gawk).
+    BEGINFILE_BLOCKS.with(|b| *b.borrow_mut() = parsed.beginfile_actions.clone());
+    ENDFILE_BLOCKS.with(|b| *b.borrow_mut() = parsed.endfile_actions.clone());
 
     // BEGIN runs exactly once, before any input file is read.
     for action in &parsed.begin_actions {
         execute_block(action, &mut vars);
     }
-
-    MAIN_INPUT.with(|input| {
-        *input.borrow_mut() = MainInput::new(&args);
-    });
+    MAIN_INPUT.with(|input| input.borrow_mut().phase = Phase::Main);
 
     // The record cursor is shared with `getline` from the main input, so a
     // getline consumes the next record of the same file and can cross into the
-    // following input file, exactly like gawk.
-    while let Some(line) = next_main_record(&mut vars) {
+    // following input file, exactly like gawk. BEGINFILE/ENDFILE hooks fire
+    // between records from inside the cursor.
+    while let Some(record) = next_main_event(&mut vars) {
+        let line = record.text;
         install_record(&mut vars, &line);
         for (pattern, action) in &parsed.pattern_actions {
             if !match_pattern(pattern, &line, &mut vars) {
                 continue;
             }
             let flow = execute_block(action, &mut vars);
-            if matches!(flow, Flow::Next | Flow::Return) {
+            if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
                 break;
             }
         }
@@ -586,6 +597,15 @@ enum MainSource {
     File(std::path::PathBuf),
 }
 
+/// Execution phase: BEGIN blocks run before any input file is read; a
+/// BEGIN-stage `getline` opens the first operand and a missing file there is
+/// fatal (gawk), while main-loop misses warn and continue.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Phase {
+    Begin,
+    Main,
+}
+
 /// Lazily opened main input: only the current file is open and only one record
 /// is buffered, so peak memory does not grow with the input size. The main loop
 /// and main-input `getline` share this cursor, so `getline` consumes the same
@@ -594,8 +614,16 @@ struct MainInput {
     sources: Vec<MainSource>,
     next_source: usize,
     reader: Option<Box<dyn BufRead>>,
-    buffer: String,
+    /// Name of the current operand for `FILENAME` ("-": standard input).
+    current_name: String,
+    read_state: ReadState,
     exit_code: i32,
+    phase: Phase,
+    /// Set by a `nextfile` statement: drop the reader, still run ENDFILE.
+    nextfile_requested: bool,
+    /// Set when a BEGINFILE `nextfile` skips a file that never opened: no
+    /// ENDFILE for it (gawk).
+    skip_endfile: bool,
 }
 
 impl MainInput {
@@ -604,8 +632,12 @@ impl MainInput {
             sources: Vec::new(),
             next_source: 0,
             reader: None,
-            buffer: String::new(),
+            current_name: String::new(),
+            read_state: ReadState::default(),
             exit_code: 0,
+            phase: Phase::Begin,
+            nextfile_requested: false,
+            skip_endfile: false,
         }
     }
 
@@ -631,30 +663,386 @@ impl MainInput {
     }
 
     /// Open the next operand, resetting `FNR` when the open succeeds (an empty
-    /// file still resets it, like gawk). A missing file is reported in input
-    /// order and the stream continues with the following operand.
-    fn advance(&mut self, vars: &mut HashMap<String, String>) -> bool {
+    /// file still resets it, like gawk). Missing files are reported by the
+    /// caller; the BEGINFILE/ENDFILE hooks and the phase decide the outcome.
+    fn open_next(&mut self, vars: &mut HashMap<String, String>) -> OpenOutcome {
         while self.next_source < self.sources.len() {
             let source = &self.sources[self.next_source];
             self.next_source += 1;
             let opened: Option<Box<dyn BufRead>> = match source {
-                MainSource::Stdin => Some(Box::new(BufReader::new(std::io::stdin()))),
+                MainSource::Stdin => {
+                    self.current_name = "-".to_string();
+                    Some(Box::new(BufReader::new(std::io::stdin())))
+                }
                 MainSource::File(path) => match File::open(path) {
-                    Ok(file) => Some(Box::new(BufReader::new(file))),
+                    Ok(file) => {
+                        self.current_name = path.display().to_string();
+                        Some(Box::new(BufReader::new(file)))
+                    }
                     Err(e) => {
-                        eprintln!("awk: {}: {}", path.display(), e);
-                        self.exit_code = 1;
-                        None
+                        self.current_name = path.display().to_string();
+                        return OpenOutcome::Failed(self.current_name.clone(), c_error_message(&e));
                     }
                 },
             };
             if let Some(reader) = opened {
                 self.reader = Some(reader);
+                self.skip_endfile = false;
                 vars.insert("FNR".to_string(), "0".to_string());
-                return true;
+                return OpenOutcome::Opened;
             }
         }
-        false
+        OpenOutcome::Exhausted
+    }
+}
+
+enum OpenOutcome {
+    Opened,
+    Failed(String, String),
+    Exhausted,
+}
+
+/// How records are split, derived from the current `RS` value at read time
+/// (user code may change RS mid-stream, like gawk).
+enum RsKind {
+    /// RS = "\n": newline-terminated lines, `\r\n` pairs stripped.
+    Newline,
+    /// RS = one character: records end at that character, which is consumed.
+    Literal(Vec<u8>),
+    /// RS = longer string: treated as an ERE (gawk extension).
+    Regex(regex::Regex),
+    /// RS = "": paragraph mode, blank-line separated, trailing newline gone.
+    Paragraph,
+}
+
+/// gawk reports file errors through strerror text; the localized Windows
+/// message would diverge byte-for-byte, so the common codes map to the
+/// C library wording.
+fn c_error_message(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+        _ => e.to_string(),
+    }
+}
+
+fn rs_kind(rs: &str) -> RsKind {
+    if rs.is_empty() {
+        RsKind::Paragraph
+    } else if rs == "\n" {
+        RsKind::Newline
+    } else if rs.chars().count() == 1 {
+        RsKind::Literal(rs.as_bytes().to_vec())
+    } else {
+        match compile_ere(rs) {
+            Ok(re) => RsKind::Regex(re),
+            Err(msg) => {
+                eprintln!("awk: fatal: {msg}");
+                std::process::exit(2);
+            }
+        }
+    }
+}
+
+/// One record as read: the text and the matched terminator (gawk's RT).
+struct RawRecord {
+    text: String,
+    rt: String,
+}
+
+/// Cross-call read state: bytes accumulated since the last emitted record and
+/// the blank-line run count for paragraph mode. One instance per input source.
+#[derive(Default)]
+struct ReadState {
+    raw: Vec<u8>,
+    blank_run: usize,
+    /// Paragraph mode: whether the last content line ended with a newline
+    /// (it counts toward RT when the record ends at EOF).
+    paragraph_last_nl: bool,
+}
+
+/// Reads one record from `reader` per `kind`. Returns `None` at clean EOF.
+/// The regex and paragraph paths are incremental across calls: leftover bytes
+/// stay in `state` until a complete record can be emitted. Streaming keeps
+/// peak memory bounded by the record length.
+fn read_record(
+    reader: &mut dyn BufRead,
+    kind: &RsKind,
+    state: &mut ReadState,
+) -> io::Result<Option<RawRecord>> {
+    match kind {
+        RsKind::Newline => {
+            state.raw.clear();
+            let mut line = String::new();
+            match reader.read_line(&mut line)? {
+                0 => Ok(None),
+                _ => {
+                    let text = line
+                        .strip_suffix("\r\n")
+                        .or_else(|| line.strip_suffix('\n'))
+                        .unwrap_or(&line);
+                    Ok(Some(RawRecord {
+                        text: text.to_string(),
+                        rt: "\n".to_string(),
+                    }))
+                }
+            }
+        }
+        RsKind::Literal(sep) => {
+            state.raw.clear();
+            loop {
+                let read = reader.read_until(sep[0], &mut state.raw)?;
+                if read == 0 {
+                    // Trailing data without a terminator keep their bytes,
+                    // including any final newline (gawk).
+                    return if state.raw.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(RawRecord {
+                            text: String::from_utf8_lossy(&state.raw).into_owned(),
+                            rt: String::new(),
+                        }))
+                    };
+                }
+                if state.raw.ends_with(sep.as_slice()) {
+                    let split = state.raw.len() - sep.len();
+                    let text = String::from_utf8_lossy(&state.raw[..split]).into_owned();
+                    let rt = String::from_utf8_lossy(&state.raw[split..]).into_owned();
+                    state.raw.clear();
+                    return Ok(Some(RawRecord { text, rt }));
+                }
+                // A multi-byte separator whose prefix matched: keep reading.
+            }
+        }
+        RsKind::Regex(re) => {
+            loop {
+                // Search the longest valid UTF-8 prefix; a match is emitted
+                // only once its bytes are complete.
+                let found = {
+                    let searchable = match std::str::from_utf8(&state.raw) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            std::str::from_utf8(&state.raw[..e.valid_up_to()]).unwrap_or_default()
+                        }
+                    };
+                    re.find(searchable)
+                        .map(|m| (m.start(), m.end(), m.is_empty()))
+                };
+                if let Some((start, end, is_empty)) = found {
+                    if is_empty {
+                        // gawk 5.4: an RS that matches empty yields the rest
+                        // of the input as one record.
+                        let text = String::from_utf8_lossy(&state.raw).into_owned();
+                        state.raw.clear();
+                        return Ok(Some(RawRecord {
+                            text,
+                            rt: String::new(),
+                        }));
+                    }
+                    let text = String::from_utf8_lossy(&state.raw[..start]).into_owned();
+                    let rt = String::from_utf8_lossy(&state.raw[start..end]).into_owned();
+                    state.raw.drain(..end);
+                    return Ok(Some(RawRecord { text, rt }));
+                }
+                let chunk = reader.fill_buf()?;
+                if chunk.is_empty() {
+                    return if state.raw.is_empty() {
+                        Ok(None)
+                    } else {
+                        let text = String::from_utf8_lossy(&state.raw).into_owned();
+                        state.raw.clear();
+                        Ok(Some(RawRecord {
+                            text,
+                            rt: String::new(),
+                        }))
+                    };
+                }
+                let len = chunk.len();
+                state.raw.extend_from_slice(chunk);
+                reader.consume(len);
+            }
+        }
+        RsKind::Paragraph => {
+            loop {
+                let mut line = String::new();
+                let read = reader.read_line(&mut line)?;
+                if read == 0 {
+                    return if state.raw.is_empty() {
+                        Ok(None)
+                    } else {
+                        // gawk: at EOF the terminator is the last content
+                        // line's own newline plus any blank-run newlines.
+                        let rt =
+                            "\n".repeat(state.blank_run + usize::from(state.paragraph_last_nl));
+                        let text = String::from_utf8_lossy(&state.raw).into_owned();
+                        state.raw.clear();
+                        state.blank_run = 0;
+                        state.paragraph_last_nl = false;
+                        Ok(Some(RawRecord { text, rt }))
+                    };
+                }
+                let had_nl = line.ends_with('\n');
+                let line = line
+                    .strip_suffix("\r\n")
+                    .or_else(|| line.strip_suffix('\n'))
+                    .unwrap_or(&line)
+                    .to_string();
+                if line.is_empty() {
+                    if !state.raw.is_empty() {
+                        state.blank_run += 1;
+                    }
+                    continue;
+                }
+                if state.blank_run > 0 && !state.raw.is_empty() {
+                    // The blank run ended: release the completed record and
+                    // start the next one with the current line.
+                    let rt = "\n".repeat(state.blank_run + 1);
+                    let text = String::from_utf8_lossy(&state.raw).into_owned();
+                    state.raw.clear();
+                    state.blank_run = 0;
+                    state.raw.extend_from_slice(line.as_bytes());
+                    state.paragraph_last_nl = had_nl;
+                    return Ok(Some(RawRecord { text, rt }));
+                }
+                if !state.raw.is_empty() {
+                    state.raw.push(b'\n');
+                }
+                state.raw.extend_from_slice(line.as_bytes());
+                state.blank_run = 0;
+                state.paragraph_last_nl = had_nl;
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// BEGINFILE action bodies, installed once before the input loop.
+    static BEGINFILE_BLOCKS: std::cell::RefCell<Vec<Vec<Token>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// ENDFILE action bodies, installed once before the input loop.
+    static ENDFILE_BLOCKS: std::cell::RefCell<Vec<Vec<Token>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One step of the shared record cursor.
+enum MainStep {
+    Record(RawRecord),
+    /// The current file ended (EOF, `nextfile`, or a read error): run ENDFILE
+    /// unless the file never opened or was skipped by BEGINFILE.
+    FileEnded,
+    /// An operand was opened (or failed): run BEGINFILE with FILENAME set and
+    /// ERRNO holding the open error, if any.
+    Beginfile(String, Option<String>),
+    Done,
+}
+
+fn next_main_step(inp: &mut MainInput, vars: &mut HashMap<String, String>) -> MainStep {
+    if inp.nextfile_requested {
+        inp.nextfile_requested = false;
+        inp.reader = None;
+        return MainStep::FileEnded;
+    }
+    loop {
+        if inp.reader.is_none() {
+            match inp.open_next(vars) {
+                OpenOutcome::Opened => {
+                    if !BEGINFILE_BLOCKS.with(|b| b.borrow().is_empty()) {
+                        return MainStep::Beginfile(inp.current_name.clone(), None);
+                    }
+                }
+                OpenOutcome::Failed(name, error) => {
+                    if !BEGINFILE_BLOCKS.with(|b| b.borrow().is_empty()) {
+                        return MainStep::Beginfile(name, Some(error));
+                    }
+                    if inp.phase == Phase::Begin {
+                        // gawk: a BEGIN-stage getline hits a missing first
+                        // operand as a fatal error.
+                        eprintln!("awk: fatal: cannot open file `{name}' for reading: {error}");
+                        std::process::exit(2);
+                    }
+                    eprintln!("awk: {name}: {error}");
+                    inp.exit_code = 1;
+                    continue;
+                }
+                OpenOutcome::Exhausted => return MainStep::Done,
+            }
+        }
+        let kind = rs_kind(vars.get("RS").map(String::as_str).unwrap_or("\n"));
+        let reader = inp.reader.as_mut().expect("reader opened above");
+        match read_record(reader, &kind, &mut inp.read_state) {
+            Ok(Some(record)) => {
+                account_record(vars);
+                vars.insert("RT".to_string(), record.rt);
+                vars.insert("FILENAME".to_string(), inp.current_name.clone());
+                return MainStep::Record(RawRecord {
+                    text: record.text,
+                    rt: String::new(),
+                });
+            }
+            Ok(None) => {
+                inp.reader = None;
+                if inp.skip_endfile {
+                    inp.skip_endfile = false;
+                    continue;
+                }
+                return MainStep::FileEnded;
+            }
+            Err(e) => {
+                eprintln!("awk: {e}");
+                inp.exit_code = 1;
+                inp.reader = None;
+                // A read error abandons the file without ENDFILE (gawk would
+                // fatal; RuxCmd keeps the established warn-and-continue).
+                continue;
+            }
+        }
+    }
+}
+
+/// Pulls the next main-input record, firing BEGINFILE/ENDFILE hooks between
+/// steps (outside the cursor borrow so hooks may themselves call `getline`).
+fn next_main_event(vars: &mut HashMap<String, String>) -> Option<RawRecord> {
+    loop {
+        let step = MAIN_INPUT.with(|input| next_main_step(&mut input.borrow_mut(), vars));
+        match step {
+            MainStep::Record(record) => return Some(record),
+            MainStep::Done => return None,
+            MainStep::Beginfile(name, errno) => {
+                vars.insert("FILENAME".to_string(), name.clone());
+                vars.insert("ERRNO".to_string(), errno.clone().unwrap_or_default());
+                let mut skip = false;
+                for action in BEGINFILE_BLOCKS.with(|b| b.borrow().clone()) {
+                    let flow = execute_block(&action, vars);
+                    if matches!(flow, Flow::Nextfile | Flow::Next) {
+                        skip = true;
+                        break;
+                    }
+                }
+                if skip {
+                    MAIN_INPUT.with(|input| {
+                        let mut input = input.borrow_mut();
+                        input.reader = None;
+                        input.skip_endfile = true;
+                        // The `nextfile` statement already raised the shared
+                        // flag; do not let it fire a stray ENDFILE for the
+                        // skipped file.
+                        input.nextfile_requested = false;
+                    });
+                    continue;
+                }
+                if let Some(error) = errno {
+                    // gawk: with a BEGINFILE rule, an unhandled open error is
+                    // fatal instead of the usual warn-and-continue.
+                    eprintln!("awk: fatal: cannot open file `{name}' for reading: {error}");
+                    std::process::exit(2);
+                }
+            }
+            MainStep::FileEnded => {
+                for action in ENDFILE_BLOCKS.with(|b| b.borrow().clone()) {
+                    execute_block(&action, vars);
+                }
+            }
+        }
     }
 }
 
@@ -672,43 +1060,14 @@ fn account_record(vars: &mut HashMap<String, String>) {
     }
 }
 
-/// Pull the next main-input record, applying the per-file `FNR` reset and the
-/// `NR`/`FNR` increments. Returns `None` once every input file is exhausted.
-fn next_main_record(vars: &mut HashMap<String, String>) -> Option<String> {
-    MAIN_INPUT.with(|input| {
-        let mut input = input.borrow_mut();
-        loop {
-            if input.reader.is_none() && !input.advance(vars) {
-                return None;
-            }
-            // Take the reader out so the shared buffer can be borrowed
-            // alongside it; it is put back after a successful read.
-            let mut reader = input.reader.take()?;
-            input.buffer.clear();
-            match reader.read_line(&mut input.buffer) {
-                Ok(0) => continue,
-                Ok(_) => {
-                    input.reader = Some(reader);
-                    let line = input.buffer.trim_end().to_string();
-                    account_record(vars);
-                    return Some(line);
-                }
-                Err(e) => {
-                    eprintln!("awk: {}", e);
-                    input.exit_code = 1;
-                    continue;
-                }
-            }
-        }
-    })
-}
-
 #[derive(Debug, Clone)]
 enum Token {
     /// Braced statement block, kept as pre-tokenized fragments.
     Action(Vec<Token>),
     Begin,
+    Beginfile,
     End,
+    Endfile,
     Print,
     Printf,
     If,
@@ -717,6 +1076,7 @@ enum Token {
     While,
     Do,
     Next,
+    Nextfile,
     Delete,
     In,
     Getline,
@@ -859,7 +1219,9 @@ fn tokenize(s: &str) -> Vec<Token> {
                 }
                 match word.as_str() {
                     "BEGIN" => tokens.push(Token::Begin),
+                    "BEGINFILE" => tokens.push(Token::Beginfile),
                     "END" => tokens.push(Token::End),
+                    "ENDFILE" => tokens.push(Token::Endfile),
                     "print" => tokens.push(Token::Print),
                     "printf" => tokens.push(Token::Printf),
                     "if" => tokens.push(Token::If),
@@ -868,6 +1230,7 @@ fn tokenize(s: &str) -> Vec<Token> {
                     "while" => tokens.push(Token::While),
                     "do" => tokens.push(Token::Do),
                     "next" => tokens.push(Token::Next),
+                    "nextfile" => tokens.push(Token::Nextfile),
                     "delete" => tokens.push(Token::Delete),
                     "getline" => tokens.push(Token::Getline),
                     "function" | "func" => tokens.push(Token::Function),
@@ -921,14 +1284,48 @@ enum Pattern {
 #[derive(Debug, Clone)]
 struct ParsedProgram {
     begin_actions: Vec<Vec<Token>>,
+    beginfile_actions: Vec<Vec<Token>>,
     pattern_actions: Vec<(Pattern, Vec<Token>)>,
+    endfile_actions: Vec<Vec<Token>>,
     end_actions: Vec<Vec<Token>>,
+}
+
+/// gawk rejects `next`/`nextfile` inside BEGIN/BEGINFILE/END/ENDFILE actions
+/// at parse time ("`nextfile' used in ENDFILE action").
+fn reject_flow_statements(action: &[Token], rule: &str) -> Result<(), String> {
+    reject_flow_statements_if(
+        action,
+        |token| matches!(token, Token::Next | Token::Nextfile),
+        rule,
+    )
+}
+
+fn reject_flow_statements_if(
+    action: &[Token],
+    reject: impl Fn(&Token) -> bool + Copy,
+    rule: &str,
+) -> Result<(), String> {
+    for token in action {
+        if reject(token) {
+            let name = match token {
+                Token::Next => "next",
+                _ => "nextfile",
+            };
+            return Err(format!("`{name}' used in {rule} action"));
+        }
+        if let Token::Action(nested) = token {
+            reject_flow_statements_if(nested, reject, rule)?;
+        }
+    }
+    Ok(())
 }
 
 fn parse_program(tokens: &[Token]) -> Result<ParsedProgram, String> {
     let mut parsed = ParsedProgram {
         begin_actions: Vec::new(),
+        beginfile_actions: Vec::new(),
         pattern_actions: Vec::new(),
+        endfile_actions: Vec::new(),
         end_actions: Vec::new(),
     };
     FUNCTIONS.with(|f| f.borrow_mut().clear());
@@ -939,14 +1336,14 @@ fn parse_program(tokens: &[Token]) -> Result<ParsedProgram, String> {
             Token::Function => {
                 // function name(param, ...) { body }
                 let Some(Token::Var(name)) = tokens.get(i + 1) else {
-                    return Err("awk: function: expected a name".to_string());
+                    return Err("function: expected a name".to_string());
                 };
                 let name = name.clone();
                 let Some(Token::LParen) = tokens.get(i + 2) else {
-                    return Err(format!("awk: function {}: expected '('", name));
+                    return Err(format!("function {}: expected '('", name));
                 };
                 let Some(close) = find_matching_paren(tokens, i + 2) else {
-                    return Err(format!("awk: function {}: expected ')'", name));
+                    return Err(format!("function {}: expected ')'", name));
                 };
                 let mut params = Vec::new();
                 for t in &tokens[i + 3..close] {
@@ -957,19 +1354,39 @@ fn parse_program(tokens: &[Token]) -> Result<ParsedProgram, String> {
                     }
                 }
                 let Some(Token::Action(body)) = tokens.get(close + 1) else {
-                    return Err(format!("awk: function {}: expected '{{'", name));
+                    return Err(format!("function {}: expected '{{'", name));
                 };
                 FUNCTIONS.with(|f| f.borrow_mut().insert(name.clone(), (params, body.to_vec())));
-                eprintln!(
-                    "DBGParsed fn={:?} all={:?}",
-                    name,
-                    FUNCTIONS.with(|f| f.borrow().keys().cloned().collect::<Vec<_>>())
-                );
                 i = close + 2;
             }
             Token::Begin => {
                 if let Some(Token::Action(a)) = tokens.get(i + 1) {
+                    reject_flow_statements(a, "BEGIN")?;
                     parsed.begin_actions.push(a.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            Token::Beginfile => {
+                if let Some(Token::Action(a)) = tokens.get(i + 1) {
+                    // gawk allows `nextfile` anywhere in BEGINFILE (it skips
+                    // the file); only `next` is rejected.
+                    reject_flow_statements_if(
+                        a,
+                        |token| matches!(token, Token::Next),
+                        "BEGINFILE",
+                    )?;
+                    parsed.beginfile_actions.push(a.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            Token::Endfile => {
+                if let Some(Token::Action(a)) = tokens.get(i + 1) {
+                    reject_flow_statements(a, "ENDFILE")?;
+                    parsed.endfile_actions.push(a.clone());
                     i += 2;
                 } else {
                     i += 1;
@@ -977,6 +1394,7 @@ fn parse_program(tokens: &[Token]) -> Result<ParsedProgram, String> {
             }
             Token::End => {
                 if let Some(Token::Action(a)) = tokens.get(i + 1) {
+                    reject_flow_statements(a, "END")?;
                     parsed.end_actions.push(a.clone());
                     i += 2;
                 } else {
@@ -1144,6 +1562,19 @@ fn eval_tokens(tokens: &[Token], vars: &mut HashMap<String, String>) -> Value {
                 index += 1;
             }
             Token::Var(v) => {
+                // Assignment expression: `var = expr` evaluates and assigns
+                // inline (patterns like `FS="," { ... }` and chains such as
+                // `x=y=1`, like gawk). Statement-level assignments are
+                // handled by the executor before reaching eval_tokens.
+                if matches!(tokens.get(index + 1), Some(Token::Assign)) {
+                    let end = expr_end(tokens, index + 2);
+                    let value = eval_tokens(&tokens[index + 2..end], vars);
+                    vars.insert(v.clone(), value.to_str());
+                    stack.push(value);
+                    last_was_value = true;
+                    index = end;
+                    continue;
+                }
                 // Builtin function call: name followed by an argument list.
                 let is_builtin = matches!(
                     v.as_str(),
@@ -1348,7 +1779,8 @@ fn eval_tokens(tokens: &[Token], vars: &mut HashMap<String, String>) -> Value {
                     let end = expr_end(tokens, index);
                     let file = eval_tokens(&tokens[index..end], vars).to_str();
                     index = end;
-                    getline_from_file(&file)
+                    let rs = vars.get("RS").cloned().unwrap_or_else(|| "\n".to_string());
+                    getline_from_file(&file, &rs)
                 } else {
                     getline_main(vars)
                 };
@@ -1569,7 +2001,9 @@ fn pipe_getline(cmd: &str, target: Option<&str>, vars: &mut HashMap<String, Stri
     result
 }
 
-fn getline_from_file(path: &str) -> (Value, String) {
+/// `getline < file`: reads per the current RS like main input, keeping the
+/// source open across calls (gawk). Returns (read flag, text, paragraph flag).
+fn getline_from_file(path: &str, rs: &str) -> (Value, String) {
     GETLINE_SOURCES.with(|src| {
         let mut map = src.borrow_mut();
         if !map.contains_key(path) {
@@ -1579,30 +2013,24 @@ fn getline_from_file(path: &str) -> (Value, String) {
                         path.to_string(),
                         GetlineSource {
                             reader: BufReader::new(file),
-                            buffer: String::new(),
+                            read_state: ReadState::default(),
                         },
                     );
                 }
                 Err(_) => return (Value::Num(-1.0), String::new()),
             }
         }
-        // Records share the `str::lines` result GNU gives: a trailing `\r` is
-        // stripped but interior/trailing spaces are kept.
+        // Records share the reference behavior: a trailing `\r\n` pair goes,
+        // interior/trailing spaces stay (GNU awk for Windows reads text mode).
+        let kind = rs_kind(rs);
         let outcome = {
             let source = map.get_mut(path).expect("source inserted above");
-            source.buffer.clear();
-            match source.reader.read_line(&mut source.buffer) {
-                Ok(0) => Ok(None),
-                Ok(_) => Ok(Some(
-                    source.buffer.trim_end_matches(['\r', '\n']).to_string(),
-                )),
-                Err(_) => Err(()),
-            }
+            read_record(&mut source.reader, &kind, &mut source.read_state)
         };
         match outcome {
-            Ok(Some(line)) => (Value::Num(1.0), line),
+            Ok(Some(record)) => (Value::Num(1.0), record.text),
             Ok(None) => (Value::Num(0.0), String::new()),
-            Err(()) => {
+            Err(_) => {
                 map.remove(path);
                 (Value::Num(-1.0), String::new())
             }
@@ -1611,17 +2039,18 @@ fn getline_from_file(path: &str) -> (Value, String) {
 }
 
 thread_local! {
-    /// Main input cursor, created after BEGIN so a BEGIN-stage `getline`
-    /// cannot consume main input.
+    /// Main input cursor, created before BEGIN so a BEGIN-stage `getline`
+    /// reads the first record like gawk.
     static MAIN_INPUT: std::cell::RefCell<MainInput> =
         std::cell::RefCell::new(MainInput::empty());
 }
 
 /// `getline` from the main input: shares the main loop's cursor, so it consumes
 /// the same records (and crosses input files) while incrementing NR and FNR.
+/// Returns the read flag, the record text and the paragraph split flag.
 fn getline_main(vars: &mut HashMap<String, String>) -> (Value, String) {
-    match next_main_record(vars) {
-        Some(line) => (Value::Num(1.0), line),
+    match next_main_event(vars) {
+        Some(record) => (Value::Num(1.0), record.text),
         None => (Value::Num(0.0), String::new()),
     }
 }
@@ -1809,6 +2238,8 @@ fn apply_op(stack: &mut Vec<Value>, op: &str) {
 enum Flow {
     Normal,
     Next,
+    /// `nextfile`: abandon the current input file (BEGINFILE: skip it).
+    Nextfile,
     Return,
 }
 
@@ -1847,33 +2278,39 @@ fn execute_block_inner(tokens: &[Token], vars: &mut HashMap<String, String>) -> 
             }
             Token::If => {
                 let (next_i, flow) = execute_if(tokens, i, vars);
-                if matches!(flow, Flow::Next | Flow::Return) {
+                if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
                     return flow;
                 }
                 i = next_i;
             }
             Token::For => {
                 let (next_i, flow) = execute_for(tokens, i, vars);
-                if matches!(flow, Flow::Next | Flow::Return) {
+                if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
                     return flow;
                 }
                 i = next_i;
             }
             Token::While => {
                 let (next_i, flow) = execute_while(tokens, i, vars);
-                if matches!(flow, Flow::Next | Flow::Return) {
+                if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
                     return flow;
                 }
                 i = next_i;
             }
             Token::Do => {
                 let (next_i, flow) = execute_do(tokens, i, vars);
-                if matches!(flow, Flow::Next | Flow::Return) {
+                if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
                     return flow;
                 }
                 i = next_i;
             }
             Token::Next => return Flow::Next,
+            Token::Nextfile => {
+                // Abandon the current input file; the shared cursor drops the
+                // reader and ENDFILE still runs for it (gawk).
+                MAIN_INPUT.with(|input| input.borrow_mut().nextfile_requested = true);
+                return Flow::Nextfile;
+            }
             Token::Return => {
                 // return [expr] — the value lands in RETURN_VALUE for the
                 // enclosing user-function call; a bare return yields "".
@@ -2020,8 +2457,9 @@ fn execute_block_inner(tokens: &[Token], vars: &mut HashMap<String, String>) -> 
                 }
             }
             Token::Action(inner) => {
-                if execute_block(inner, vars) == Flow::Next {
-                    return Flow::Next;
+                let flow = execute_block(inner, vars);
+                if matches!(flow, Flow::Next | Flow::Nextfile) {
+                    return flow;
                 }
                 i += 1;
             }
@@ -2137,8 +2575,8 @@ fn execute_for(
             for key in keys {
                 vars.insert(key_var.clone(), key);
                 let flow = execute_block(body, vars);
-                if flow == Flow::Next {
-                    return (body_end, Flow::Next);
+                if matches!(flow, Flow::Next | Flow::Nextfile) {
+                    return (body_end, flow);
                 }
             }
             return (body_end, Flow::Normal);
@@ -2158,9 +2596,10 @@ fn execute_for(
     }
     while is_truthy(&eval_tokens(cond, vars)) {
         let flow = execute_block(body, vars);
-        if flow == Flow::Next {
-            // `next` abandons the whole rule set for this record.
-            return (body_end, Flow::Next);
+        if matches!(flow, Flow::Next | Flow::Nextfile) {
+            // `next` abandons the whole rule set for this record; nextfile
+            // abandons the whole current input file via the shared cursor.
+            return (body_end, flow);
         }
         if !step.is_empty() {
             execute_block(step, vars);
@@ -2192,7 +2631,7 @@ fn execute_while(
 
     while is_truthy(&eval_tokens(cond, vars)) {
         let flow = execute_block(body, vars);
-        if matches!(flow, Flow::Next | Flow::Return) {
+        if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
             return (body_end, flow);
         }
     }
@@ -2226,7 +2665,7 @@ fn execute_do(tokens: &[Token], start: usize, vars: &mut HashMap<String, String>
 
     loop {
         let flow = execute_block(&body, vars);
-        if matches!(flow, Flow::Next | Flow::Return) {
+        if matches!(flow, Flow::Next | Flow::Nextfile | Flow::Return) {
             return (end, flow);
         }
         if !is_truthy(&eval_tokens(cond, vars)) {
@@ -2363,8 +2802,13 @@ fn args_extent(tokens: &[Token], start: usize, paren: bool) -> usize {
             Some(Token::LParen) => depth += 1,
             Some(Token::RParen) => {
                 depth = depth.saturating_sub(1);
-                if depth == 0 && !matches!(tokens.get(i + 1), Some(Token::Comma)) {
-                    return if paren { i + 1 } else { i };
+                // With paren=false a depth-0 RParen closes a nested call such
+                // as `print f(x)` or `print "[" v "] " length(v)` — the call
+                // belongs to the list, so keep scanning (returning `i` here
+                // truncated the list and cut the call's closing paren off).
+                // With paren=true this is the list's own closing paren.
+                if depth == 0 && paren && !matches!(tokens.get(i + 1), Some(Token::Comma)) {
+                    return i + 1;
                 }
             }
             Some(t)
@@ -2483,7 +2927,6 @@ fn expr_end(tokens: &[Token], start: usize) -> usize {
             | Token::Next
             | Token::Begin
             | Token::End
-            | Token::Assign
             | Token::Action(_) => break,
             Token::LParen => match find_matching_paren(tokens, i) {
                 Some(close) => i = close + 1,
