@@ -214,6 +214,19 @@ fn invalid_field_specifier_and_field_number_are_rejected() {
 }
 
 #[test]
+fn nocheck_order_is_accepted_and_matches_default() {
+    let (f1, f2) = pair();
+    let p1 = f1.to_string_lossy();
+    let p2 = f2.to_string_lossy();
+    let baseline = run(&[p1.as_ref(), p2.as_ref()]);
+    let with_flag = run(&["--nocheck-order", p1.as_ref(), p2.as_ref()]);
+    assert_eq!(baseline.status.code(), Some(0));
+    assert_eq!(with_flag.status.code(), Some(0));
+    assert_eq!(with_flag.stdout, baseline.stdout);
+    assert_eq!(with_flag.stderr, baseline.stderr);
+}
+
+#[test]
 fn matching_groups_form_a_cross_product() {
     let f1 = fixture("cross1", "a A1\na A2\na A3\n");
     let f2 = fixture("cross2", "a B1\na B2\n");

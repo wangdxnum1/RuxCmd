@@ -108,6 +108,48 @@ cmp_sh() {
   fi
 }
 
+# Byte-safe comparison for NUL-terminated output. Runs each side to a
+# separate file, normalizes temp-dir paths in-place, then compares raw bytes
+# with cmp(1). Needed because Bash command substitution drops NUL bytes.
+cmp_case_bytes() {
+  local desc="$1"; shift
+  local gnu_cmd="$1"; shift
+  local rux="$1"; shift
+  local g_file="$D/g.bytes" r_file="$D/r.bytes" g_code r_code
+  if [ -n "$STDIN_FILE" ]; then
+    "$gnu_cmd" "$@" < "$STDIN_FILE" > "$g_file" 2> "$D/g.err"; g_code=$?
+    "$rux" "$@" < "$STDIN_FILE" > "$r_file" 2> "$D/r.err"; r_code=$?
+  else
+    "$gnu_cmd" "$@" > "$g_file" 2> "$D/g.err"; g_code=$?
+    "$rux" "$@" > "$r_file" 2> "$D/r.err"; r_code=$?
+  fi
+  # Normalize path bytes with Python (grep/sed drop NUL); compare raw bytes.
+  python - "$D" "$g_file" "$r_file" "$D/g.err" "$D/r.err" <<'PY'
+import sys
+d = sys.argv[1].encode()
+for path in sys.argv[2:]:
+    p = bytes(path, 'utf-8')
+    b = open(p, 'rb').read()
+    b = b.replace(d, b'T').replace(b'/tmp/', b'T')
+    # Rux side may show native C:/.../Temp path
+    import re
+    b = re.sub(rb'C:/[^ ]*Temp/', b'T', b)
+    open(p, 'wb').write(b)
+PY
+  if [ "$g_code" = "$r_code" ] && cmp -s "$g_file" "$r_file" && cmp -s "$D/g.err" "$D/r.err"; then
+    pass=$((pass+1))
+  else
+    fail=$((fail+1))
+    failed_cases+=("$desc (exit g=$g_code r=$r_code)")
+    echo "FAIL: $desc"
+    echo "--- stdout (hex) ---"
+    od -An -tx1 "$g_file" | head -4
+    od -An -tx1 "$r_file" | head -4
+    echo "--- stderr ---"
+    cat "$D/g.err" "$D/r.err" | head -8
+  fi
+}
+
 # Determinism check: the same implementation twice with identical arguments
 # must produce identical output (shuf --random-source permutations are not
 # guaranteed to match across implementations).
@@ -290,6 +332,75 @@ cmp_case "sed addr step"     sed "$BIN/sed.exe" "1~2d" "$D/six.txt"
 cmp_case "sed addr +N"       sed "$BIN/sed.exe" "2,+1d" "$D/six.txt"
 cmp_case "sed neg addr!"     sed "$BIN/sed.exe" "2!d" "$D/six.txt"
 cmp_case "cut multiple r"    cut "$BIN/cut.exe" -d, -f2-3 "$D/c1.csv"
+
+# Round 45: declared-but-untested option cases (route A).
+printf 'a\0a\0b\0c\0' > "$D/nulrec"
+printf 'short\nmedium line\nx\n' > "$D/wide.txt"
+printf 'apple\nBanana\ncherry\n' > "$D/mixed.txt"
+printf 'a\tb\tc\nx\ty\tz\n' > "$D/tabbed.txt"
+printf 'a,b,c\nx,y,z\n' > "$D/commas.csv"
+printf 'x,y\0x,z\0\0q,r\0' > "$D/nulcsv"
+printf 'aa\naa\nbb\ncc\n' > "$D/dups.txt"
+printf 'x,y\nx,y\nq\n' > "$D/dup.csv"
+printf 'a\nb\nc\n' > "$D/f1.txt"
+printf 'b\nc\nd\n' > "$D/f2.txt"
+python -c "import sys; sys.stdout.buffer.write(bytes(range(0,24)))" > "$D/bytes.bin"
+
+# sort (6)
+printf 'a\nb\nc\n' > "$D/sorted.txt"
+printf 'b\na\nc\n' > "$D/unsorted.txt"
+cmp_case "r45 sort -C sorted"  sort "$BIN/sort.exe" -C "$D/sorted.txt"
+cmp_case "r45 sort -C unsorted" sort "$BIN/sort.exe" -C "$D/unsorted.txt"
+cmp_case_bytes "r45 sort -C -z"  sort "$BIN/sort.exe" -C -z "$D/nulrec"
+cmp_case_bytes "r45 sort -z"     sort "$BIN/sort.exe" -z "$D/nulrec"
+cmp_case_bytes "r45 sort -z -u"  sort "$BIN/sort.exe" -z -u "$D/nulrec"
+cmp_case "r45 sort -u"         sort "$BIN/sort.exe" -u "$D/dups.txt"
+
+# cut (6)
+cmp_case "r45 cut -b2-3"       cut "$BIN/cut.exe" -b2-3 "$D/wide.txt"
+cmp_case "r45 cut -f2 -d,"     cut "$BIN/cut.exe" -f2 -d, "$D/commas.csv"
+cmp_case "r45 cut out-delim"   cut "$BIN/cut.exe" -f1,3 -d, --output-delimiter=: "$D/commas.csv"
+cmp_case_bytes "r45 cut -z -b2-3" cut "$BIN/cut.exe" -z -b2-3 "$D/nulrec"
+cmp_case "r45 cut -s -f1"      cut "$BIN/cut.exe" -s -f1 "$D/wide.txt"
+cmp_case_bytes "r45 cut -z out-delim" cut "$BIN/cut.exe" -z -f1,3 -d, --output-delimiter=: "$D/nulcsv"
+
+# head / tail (6)
+cmp_case "r45 head -q -n2"     head "$BIN/head.exe" -q -n2 "$D/f1.txt" "$D/f2.txt"
+cmp_case_bytes "r45 head -z -n2" head "$BIN/head.exe" -z -n2 "$D/nulrec"
+cmp_case "r45 head -q -c5"     head "$BIN/head.exe" -q -c5 "$D/f1.txt" "$D/f2.txt"
+cmp_case "r45 tail -q -n2"     tail "$BIN/tail.exe" -q -n2 "$D/f1.txt" "$D/f2.txt"
+cmp_case_bytes "r45 tail -z -n2" tail "$BIN/tail.exe" -z -n2 "$D/nulrec"
+cmp_case "r45 tail -q -c5"     tail "$BIN/tail.exe" -q -c5 "$D/f1.txt" "$D/f2.txt"
+
+# wc / uniq (5)
+cmp_case "r45 wc -c"           wc "$BIN/wc.exe" -c "$D/w.txt"
+cmp_case "r45 wc -m"           wc "$BIN/wc.exe" -m "$D/mixed.txt"
+cmp_case "r45 wc -L"           wc "$BIN/wc.exe" -L "$D/wide.txt"
+cmp_case_bytes "r45 uniq -z"    uniq "$BIN/uniq.exe" -z "$D/nulrec"
+cmp_case_bytes "r45 uniq -z -c" uniq "$BIN/uniq.exe" -z -c "$D/nulrec"
+
+# od (6)
+cmp_case "r45 od -j -N"        od "$BIN/od.exe" -An -j4 -N8 -tx1 "$D/bytes.bin"
+cmp_case "r45 od -w4"          od "$BIN/od.exe" -An -w4 -tx1 "$D/bytes.bin"
+cmp_case "r45 od -td1"         od "$BIN/od.exe" -An -td1 "$D/bytes.bin"
+cmp_case "r45 od -to2"         od "$BIN/od.exe" -An -to2 "$D/bytes.bin"
+cmp_case "r45 od -tx2"         od "$BIN/od.exe" -An -tx2 "$D/bytes.bin"
+cmp_case "r45 od -c -w8"       od "$BIN/od.exe" -An -c -w8 "$D/wide.txt"
+
+# comm (4)
+cmp_case "r45 comm -1 -2"      comm "$BIN/comm.exe" -1 -2 "$D/f1.txt" "$D/f2.txt"
+cmp_case "r45 comm -3"         comm "$BIN/comm.exe" -3 "$D/f1.txt" "$D/f2.txt"
+cmp_case "r45 comm --total"    comm "$BIN/comm.exe" --total "$D/f1.txt" "$D/f2.txt"
+cmp_case_bytes "r45 comm -z"    comm "$BIN/comm.exe" -z "$D/nulrec" "$D/dups.txt"
+
+# join non-gap (4); --nocheck-order is Task 2
+printf 'a,b\nb,c\n' > "$D/jt1.txt"
+printf 'b,x\nc,y\n' > "$D/jt2.txt"
+cmp_case "r45 join -t,"        join "$BIN/join.exe" -t, "$D/jt1.txt" "$D/jt2.txt"
+cmp_case "r45 join -v1"        join "$BIN/join.exe" -v1 "$D/f1.txt" "$D/f2.txt"
+cmp_case "r45 join -a1"        join "$BIN/join.exe" -a1 "$D/f1.txt" "$D/f2.txt"
+cmp_case "r45 join -a2"        join "$BIN/join.exe" -a2 "$D/f1.txt" "$D/f2.txt"
+cmp_case "r45 join --nocheck-order" join "$BIN/join.exe" --nocheck-order "$D/f1.txt" "$D/f2.txt"
 
 echo "=== pass=$pass fail=$fail ==="
 if [ "$fail" -gt 0 ]; then

@@ -32,6 +32,10 @@ pub struct Args {
     #[arg(short = 'o', long = "output", value_name = "FIELDS")]
     pub output_format: Option<String>,
 
+    /// Do not check that inputs are sorted (accepted for compatibility)
+    #[arg(long)]
+    pub nocheck_order: bool,
+
     /// First file
     #[arg(value_name = "FILE1")]
     pub file1: PathBuf,
