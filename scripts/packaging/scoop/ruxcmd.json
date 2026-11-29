@@ -7,7 +7,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/wangdxnum1/RuxCmd/releases/download/v0.5.24/ruxcmd-0.5.24-x86_64-pc-windows-msvc.zip",
-      "hash": "a43a5cf4336dc65a1aac4431416260fffa1004d5735a0093dd4ae619fcf00f2f"
+      "hash": "cf8ce0d2073bef78a9eaeb13febb63ce9743c76eb5ed9527f78e4a566c5b38f6"
     }
   },
   "extract_dir": "bin",
