@@ -2960,7 +2960,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruxcmd-desktop"
-version = "0.5.23"
+version = "0.5.24"
 dependencies = [
  "semver",
  "serde",
