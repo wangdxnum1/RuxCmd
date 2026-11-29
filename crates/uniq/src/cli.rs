@@ -41,6 +41,14 @@ pub struct Cli {
     )]
     pub skip_chars: Option<usize>,
 
+    #[arg(
+        short = 'w',
+        long = "check-chars",
+        value_name = "N",
+        help = "Check only the first N characters for equality"
+    )]
+    pub check_chars: Option<usize>,
+
     /// Print all duplicate lines without group delimiters. GNU getopt keeps
     /// `-D` valueless, so the methods are long-form only. Count tolerates
     /// repeated flags the way getopt re-sets them.

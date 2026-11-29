@@ -13,6 +13,30 @@ fn uniq_args(args: &[&str], input: &str) -> assert_cmd::assert::Assert {
         .assert()
 }
 
+// --- -w N: compare only the first N bytes of the key -------------------------
+
+/// GNU `uniq -w N` truncates each comparison key to N bytes *after* any
+/// -f/-s skips, so `l 1`, `l 2`, ... all collapse to `l 1`.
+#[test]
+fn check_chars_limits_comparison_key() {
+    uniq_args(&["-w2"], "l 1\nl 2\nl 3\nl 4\n")
+        .success()
+        .stdout("l 1\n");
+    // Distinct first N bytes stay distinct and print their original lines.
+    uniq_args(&["-w2"], "ab1\nab2\ncd3\n")
+        .success()
+        .stdout("ab1\ncd3\n");
+}
+
+/// -w applies after -f/-s skips: the key is truncated, but output is the
+/// complete original line.
+#[test]
+fn check_chars_applies_after_field_and_char_skips() {
+    uniq_args(&["-f", "1", "-w", "2"], "x ab1\ny ab2\nz cd3\n")
+        .success()
+        .stdout("x ab1\nz cd3\n");
+}
+
 // --- output must be the original line, not the comparison key --------------
 
 /// Task 34 spec case: `uniq -i` collapses case-identical adjacent lines but

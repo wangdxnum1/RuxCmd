@@ -12,13 +12,20 @@ use std::process::ExitCode;
 
 // ---------- script model ----------
 
-/// One address: a line number, `$` (last line), or a basic regular
-/// expression between slashes (compiled at parse time).
+/// One address: a line number, `$` (last line), a basic regular
+/// expression between slashes (compiled at parse time), or a step
+/// address `N~M` (every Mth line starting at N; `0~M` = every Mth line).
 #[derive(Debug, Clone)]
 enum Address {
     Line(u64),
     LastLine,
     Regex(Regex),
+    Step {
+        start: u64,
+        step: u64,
+    },
+    /// `+K`: the Kth line after the current line (only valid as addr2).
+    Relative(u64),
 }
 
 impl Address {
@@ -29,6 +36,12 @@ impl Address {
             // fancy-regex only errors at match time on runtime limits
             // (e.g. backtracking); such a line counts as non-matching.
             Address::Regex(re) => re.is_match(pattern_space).unwrap_or(false),
+            Address::Step { start, step } => {
+                *step > 0 && line_num >= *start && (line_num - *start).is_multiple_of(*step)
+            }
+            // `+K` is resolved relative to the range's start line in the
+            // executor (it is never a standalone address).
+            Address::Relative(_) => false,
         }
     }
 }
@@ -50,6 +63,12 @@ enum CmdKind {
     },
     Print,
     Delete,
+    /// `a TEXT`: append TEXT after the addressed line.
+    Append(Vec<u8>),
+    /// `i TEXT`: insert TEXT before the addressed line.
+    Insert(Vec<u8>),
+    /// `c TEXT`: change the addressed line(s) into TEXT.
+    Change(Vec<u8>),
     /// `z`: clear the pattern space (GNU extension).
     Clear,
     Quit,
@@ -59,6 +78,8 @@ enum CmdKind {
 struct Command {
     addr1: Option<Address>,
     addr2: Option<Address>,
+    /// `!` negation: invert the address match for this command.
+    negated: bool,
     kind: CmdKind,
 }
 
@@ -159,7 +180,39 @@ impl<'a> ExprParser<'a> {
                     self.pos += 1;
                 }
                 let digits = std::str::from_utf8(&self.src[start..self.pos]).unwrap_or_default();
-                Ok(Some(Address::Line(digits.parse().unwrap_or(u64::MAX))))
+                let n = digits.parse().unwrap_or(u64::MAX);
+                // GNU `N~M`: every Mth line starting at N (0~M = every Mth line).
+                if self.peek() == Some(b'~') {
+                    self.pos += 1;
+                    let step_start = self.pos;
+                    while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                        self.pos += 1;
+                    }
+                    if step_start == self.pos {
+                        return Err(self.error(step_start, "invalid address step"));
+                    }
+                    let m_digits =
+                        std::str::from_utf8(&self.src[step_start..self.pos]).unwrap_or_default();
+                    let m = m_digits.parse().unwrap_or(u64::MAX);
+                    if m == 0 {
+                        return Err(self.error(step_start, "invalid step address"));
+                    }
+                    return Ok(Some(Address::Step { start: n, step: m }));
+                }
+                Ok(Some(Address::Line(n)))
+            }
+            Some(b'+') => {
+                self.pos += 1;
+                let rel_start = self.pos;
+                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+                if rel_start == self.pos {
+                    return Err(self.error(rel_start, "invalid relative address"));
+                }
+                let digits =
+                    std::str::from_utf8(&self.src[rel_start..self.pos]).unwrap_or_default();
+                Ok(Some(Address::Relative(digits.parse().unwrap_or(u64::MAX))))
             }
             Some(b'/') => {
                 self.pos += 1;
@@ -341,6 +394,14 @@ fn parse_expression(src: &str, expr_no: usize, extended: bool) -> Result<Vec<Com
             None
         };
         p.skip_blanks();
+        // GNU `!` negates the address match for the following command.
+        let negated = if p.peek() == Some(b'!') {
+            p.pos += 1;
+            p.skip_blanks();
+            true
+        } else {
+            false
+        };
         let cmd_pos = p.pos;
         let Some(cmd) = p.peek() else {
             return Err(p.error(cmd_pos, "expected a command"));
@@ -360,11 +421,31 @@ fn parse_expression(src: &str, expr_no: usize, extended: bool) -> Result<Vec<Com
             b'p' => CmdKind::Print,
             b'd' => CmdKind::Delete,
             b'q' => CmdKind::Quit,
+            b'a' | b'i' | b'c' => {
+                // GNU inline text form: `a TEXT`, `i TEXT`, `c TEXT`. The
+                // text runs to the end of this -e expression, including any
+                // `;` characters (which are literal text, not separators).
+                // Leading whitespace is stripped GNU-style.
+                p.skip_blanks();
+                let text_start = p.pos;
+                p.pos = p.src.len();
+                let text = p.src[text_start..p.pos].to_vec();
+                match cmd {
+                    b'a' => CmdKind::Append(text),
+                    b'i' => CmdKind::Insert(text),
+                    _ => CmdKind::Change(text),
+                }
+            }
             other => {
                 return Err(p.error(cmd_pos, &format!("unknown command: `{}'", other as char)));
             }
         };
-        commands.push(Command { addr1, addr2, kind });
+        commands.push(Command {
+            addr1,
+            addr2,
+            negated,
+            kind,
+        });
     }
     Ok(commands)
 }
@@ -522,8 +603,10 @@ fn run_stream(
 ) -> io::Result<()> {
     let lines = split_lines(data);
     let total = lines.len() as u64;
-    // Open/closed state per command for two-address ranges.
+    // Open/closed state per command for two-address ranges, plus the line
+    // number where the range opened (needed to resolve `+K` addresses).
     let mut range_open = vec![false; commands.len()];
+    let mut range_start_line = vec![0u64; commands.len()];
 
     // GNU sed preserves a missing trailing newline on the input's final line.
     let final_line_unterminated = !data.ends_with(b"\n");
@@ -534,31 +617,57 @@ fn run_stream(
         let mut pattern_space = raw.to_vec();
         let mut deleted = false;
         let mut quit = false;
+        // GNU `a` text is emitted after the pattern space, even when `-n` is
+        // used or the line is deleted. Multiple `a` commands queue up in
+        // order. Single-line `c` text is held the same way so it prints
+        // unconditionally with `-n`, before the append queue. `c` on a
+        // multi-line range prints its text once on the range's last line
+        // through the pattern space (not through this queue).
+        let mut append_texts: Vec<Vec<u8>> = Vec::new();
+        let mut change_text: Option<Vec<u8>> = None;
         let skip_final_newline = is_last && final_line_unterminated;
 
         for (cmd_index, command) in commands.iter().enumerate() {
-            let selected = match (&command.addr1, &command.addr2) {
+            let mut selected = match (&command.addr1, &command.addr2) {
                 (None, _) => true,
                 (Some(addr1), None) => addr1.matches(&pattern_space, line_num, is_last),
                 (Some(addr1), Some(addr2)) => {
                     if !range_open[cmd_index] {
                         if addr1.matches(&pattern_space, line_num, is_last) {
-                            // A second address matching this same line
-                            // closes the (single-line) range immediately.
-                            range_open[cmd_index] =
-                                !addr2.matches(&pattern_space, line_num, is_last);
+                            range_start_line[cmd_index] = line_num;
+                            // GNU: when addr2 is numeric and <= the start line,
+                            // the range is just this single line (no repeated
+                            // reopening). A step/regex/relative addr2 is always
+                            // checked against later lines instead.
+                            // GNU does NOT test addr2 against the line that
+                            // opened the range. The only exceptions are a
+                            // numeric addr2 at or before the start line and
+                            // `+0`, which close the range immediately.
+                            let closes_here = match addr2 {
+                                Address::Relative(k) => *k == 0,
+                                Address::Line(n) if *n <= line_num => true,
+                                _ => false,
+                            };
+                            range_open[cmd_index] = !closes_here;
                             true
                         } else {
                             false
                         }
                     } else {
-                        if addr2.matches(&pattern_space, line_num, is_last) {
+                        let closes_here = match addr2 {
+                            Address::Relative(k) => line_num == range_start_line[cmd_index] + *k,
+                            _ => addr2.matches(&pattern_space, line_num, is_last),
+                        };
+                        if closes_here {
                             range_open[cmd_index] = false;
                         }
                         true
                     }
                 }
             };
+            if command.negated {
+                selected = !selected;
+            }
             if !selected {
                 continue;
             }
@@ -599,6 +708,29 @@ fn run_stream(
                     deleted = true;
                     break;
                 }
+                CmdKind::Append(text) => {
+                    append_texts.push(text.clone());
+                }
+                CmdKind::Insert(text) => {
+                    out.write_all(text)?;
+                    if !skip_final_newline {
+                        out.write_all(b"\n")?;
+                    }
+                }
+                CmdKind::Change(text) => {
+                    // GNU `c` prints its text unconditionally, even under `-n`.
+                    // It replaces the pattern line, so subsequent commands on
+                    // this line are skipped (the cycle restarts). On a range,
+                    // non-final lines are suppressed and the text is emitted
+                    // once on the line that ends the range.
+                    change_text = Some(text.clone());
+                    if command.addr2.is_some() && range_open[cmd_index] {
+                        // A later line in the range will emit the text.
+                        change_text = None;
+                    }
+                    deleted = true;
+                    break;
+                }
                 CmdKind::Clear => {
                     pattern_space.clear();
                 }
@@ -609,11 +741,23 @@ fn run_stream(
             }
         }
 
-        if deleted {
-            continue;
-        }
-        if !quiet {
+        if let Some(text) = change_text {
+            // Single-line `c` text is printed unconditionally, before any
+            // queued `a` text, and replaces the pattern line.
+            out.write_all(&text)?;
+            if !skip_final_newline {
+                out.write_all(b"\n")?;
+            }
+        } else if !deleted && !quiet {
             out.write_all(&pattern_space)?;
+            if !skip_final_newline {
+                out.write_all(b"\n")?;
+            }
+        }
+        // GNU `a` text is unconditionally printed, even with `-n` or when the
+        // line was deleted. Multiple appends emit in command order.
+        for text in &append_texts {
+            out.write_all(text)?;
             if !skip_final_newline {
                 out.write_all(b"\n")?;
             }

@@ -41262,3 +41262,16 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - sort:-g（浮点、与 -n/-h 互斥报 options '-gn' are incompatible exit 2）；-k 附加修饰符 n/g/h/f/b/r（end 修饰符作用整键、-k2,1 空键、-k0 field number is zero、数字缺失两段式文案、杂散字符 stray character 文案，均 exit 2）；-c/-C 逐行诊断（GNU 8.32 无 "disorder detected" 尾行——最初探针被 PATH 上的 RuxCmd 旧版污染）+ extra operand exit 2 + open failed/cannot read 分模式文案。
 - 测试:uniq/wc/sed/sort 新增 31 项集成断言；workspace 全量（除四受限包）355 测试二进制全绿；difftest-scan 55 全绿；compat-check 127 项全绿。
 - 版本 0.5.22 → 0.5.23。
+- 发布:v0.5.23 成功(run 46145679879,4 资产)——**发布后清单哈希同步首次真正全自动**：CI 自动 fetch main + 提交 05ef34b + 推送,v0.5.21 的分支修复与 persist-credentials 修复全部生效,手动收尾环节自此消灭（roadmap 目标"发布环路手动步骤=0"达成）。
+
+
+## Round 44 差分扫描收敛：join/od/uniq/sort/sed 补齐 GNU 选项 + 95 用例全绿 (2026-11-29)
+- 基线 v0.5.23 (05ef34b) 的 difftest-scan 55 用例全绿；未提交的扩展把覆盖推到 95 用例，初始 pass=71 fail=24。按 /usr/bin GNU 实测逐项分类：脚本伪影 10 项 + 真实 CLI 缺口 14 项。
+- 脚本伪影：cmp_case/cmp_sh 同时归一化 MSYS `/tmp/` 与原生 `C:/.../Temp/` 路径；sort -M 改文件操作数避开 sh -c 引号；split 用例改用 `-o PREFIX`；pr -h 比较归一化 GNU 三行居中页眉与 RuxCmd 五行横幅页眉（只比分页正文）。
+- join：HashMap 实现改 sorted-merge；支持 -a1/-a2/-v1/-v2（`-a`/`-u` 带值，避免与 -v 版本冲突）、-o FIELDS（含 0），修正默认连接多出行的缺陷。
+- od：新增 `-b`（等价 `-t o1`，八进制字节）；uniq：新增 `-w N`（跳过 -f/-s 后截断比较键至 N 字节）。
+- sort：新增 `-M` 月份排序（未知月份排前、大小写无关）；`-k F.C[,F.C]` 字段字符偏移（键内计数、支持 end）；修正 `-b` 只作用于显式 -k 键，默认整行比较保留前导空白（GNU 实测）。
+- sed：新增 a/i/c 文本命令、`N~M` 步长地址、`N,+K` 相对地址、`!` 取反；范围状态与 GNU 怪癖（addr2<=start 单行关闭）对齐。
+- 测试：五个 crate 新增 RED→GREEN 集成测试（join 11、sort 14+3、sed 6、od 1、uniq 2）；五个受影响 crate `cargo test` 全绿；cargo fmt/check/clippy 全绿；全量 workspace 测试卡在既有 awk coprocess 测试（非本轮改动，已取消）；`scripts/build.ps1 -Task Verify` 因 PowerShell 沙盒 ACL 无法 spawn cargo，改用直接 cargo 命令。
+- 验证：difftest-scan 95/95 全绿；release 构建成功。计划：docs/superpowers/plans/2026-11-29-round44-diffscan-convergence.md；SDD ledger：.superpowers/sdd/2026-11-29-round44-diffscan-convergence/progress.md。
+- 独立评审后补修（未被 95 用例覆盖的边界）：sed 正则 addr2 不在开行判断、`c` 文本在 -n 下仍输出、a/i/c 行内文本吃到表达式结尾（含 `;`）、append 按序入队、步长 0 报错；sort 取 -n/-g/-h/-M 中最后出现者；join -o 缺失非键字段输出空串、校验 -o 0.1/-a3；difftest-scan PR 页眉归一化不再误删日期时间内容行。全部 RED→GREEN 带集成测试（sed 新增 review_round44.rs 8 项）。最终复核：fmt/clippy/受影响 crate 测试/release 构建/difftest-scan 95/95/git diff --check 全绿。

@@ -3,6 +3,51 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
+fn b_flag_matches_t_o1_octal_bytes() {
+    let out_b = cargo_bin_cmd!("od")
+        .arg("-b")
+        .write_stdin("ab\n")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out_o1 = cargo_bin_cmd!("od")
+        .args(["-t", "o1"])
+        .write_stdin("ab\n")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out_b, out_o1);
+    // A second sample with high-bit bytes and more than one full 16-byte line.
+    let bytes: Vec<u8> = (0u8..20).chain([0xff, 0x80]).collect();
+    let out_b = cargo_bin_cmd!("od")
+        .arg("-b")
+        .write_stdin(bytes.clone())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out_o1 = cargo_bin_cmd!("od")
+        .args(["-t", "o1"])
+        .write_stdin(bytes)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out_b, out_o1);
+    assert_eq!(
+        String::from_utf8(out_b).unwrap(),
+        "0000000 000 001 002 003 004 005 006 007 010 011 012 013 014 015 016 017\n\
+         0000020 020 021 022 023 377 200\n0000026\n"
+    );
+}
+
+#[test]
 fn t_x1_prints_single_byte_hex_without_ascii_column() {
     cargo_bin_cmd!("od")
         .args(["-t", "x1"])

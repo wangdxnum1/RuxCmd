@@ -20,6 +20,18 @@ pub struct Args {
     #[arg(short = 't', long = "separator", value_name = "CHAR")]
     pub delimiter: Option<char>,
 
+    /// Also output unpaired lines from FILENUM (1, 2, or both)
+    #[arg(short = 'a', value_name = "FILENUM")]
+    pub unpaired: Option<u8>,
+
+    /// Output only unpaired lines from FILENUM (1, 2, or both)
+    #[arg(short = 'u', value_name = "FILENUM")]
+    pub only_unpaired: Option<u8>,
+
+    /// Output fields as F.N (F=1/2, N=1-indexed; 0 is the join key)
+    #[arg(short = 'o', long = "output", value_name = "FIELDS")]
+    pub output_format: Option<String>,
+
     /// First file
     #[arg(value_name = "FILE1")]
     pub file1: PathBuf,

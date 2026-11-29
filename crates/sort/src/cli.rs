@@ -34,6 +34,10 @@ pub struct Args {
     #[arg(short = 'g', long = "general-numeric-sort")]
     pub general_numeric: bool,
 
+    /// Sort by month name (Jan..Dec, case-insensitive; GNU -M)
+    #[arg(short = 'M', long = "month-sort")]
+    pub month_sort: bool,
+
     /// Remove lines whose sort keys compare equal (applied after sorting)
     #[arg(short = 'u', long = "unique")]
     pub unique: bool,
@@ -56,8 +60,8 @@ pub struct Args {
 
     /// Sort using key fields F1 through F2 (1-indexed, inclusive); without
     /// `,F2` the key runs from field F1 to end of line. Field-character
-    /// offsets and per-key modifiers are not supported.
-    #[arg(short = 'k', long = "key", value_name = "F1[,F2]")]
+    /// offsets (`-k2.3`, `-k2.2,2.4`) are supported.
+    #[arg(short = 'k', long = "key", value_name = "F[.C][,F[.C]]")]
     pub key: Option<String>,
 
     /// Use SEP (a single character) as the field separator; without SEP,

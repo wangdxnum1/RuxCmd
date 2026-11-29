@@ -51,6 +51,10 @@ pub struct Args {
     #[arg(short = 'o', long = "octal", conflicts_with = "format")]
     pub octal: bool,
 
+    /// GNU `-b` is equivalent to `-t o1`: one-byte octal, 16 per line.
+    #[arg(short = 'b', long = "bytes", conflicts_with = "format")]
+    pub octal_bytes: bool,
+
     #[arg(short = 'j', long = "skip-bytes")]
     pub skip_bytes: Option<usize>,
 
@@ -79,6 +83,13 @@ impl Args {
 
     /// Resolve the display specification from the short flags or `-t`.
     pub fn get_format_spec(&self) -> Result<FormatSpec, String> {
+        if self.octal_bytes {
+            return Ok(FormatSpec {
+                display: DisplayType::Octal,
+                size: 1,
+                z: false,
+            });
+        }
         if self.ascii {
             return Ok(FormatSpec {
                 display: DisplayType::Char,

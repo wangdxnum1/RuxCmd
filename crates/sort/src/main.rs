@@ -11,6 +11,7 @@ fn main() {
     let record_separator = if args.zero_terminated { 0 } else { b'\n' };
 
     check_numeric_exclusivity(&args);
+    let mode = detect_last_mode();
     let separator = parse_separator(&args);
     let key = args.key.as_deref().map(parse_key_spec);
 
@@ -64,7 +65,7 @@ fn main() {
             );
             std::process::exit(2);
         }
-        match first_disorder(&lines, key, separator, &args).map(|i| i + 1) {
+        match first_disorder(&lines, key, separator, &args, mode).map(|i| i + 1) {
             Some(index) => {
                 if !args.check_silent {
                     let operand = if args.files.is_empty() {
@@ -89,14 +90,14 @@ fn main() {
             }
         }
     } else {
-        lines.sort_by(|a, b| compare_lines(&a.raw, &b.raw, key, separator, &args));
+        lines.sort_by(|a, b| compare_lines(&a.raw, &b.raw, key, separator, &args, mode));
 
         if args.unique {
             // Deduplicate after sorting: two lines are duplicates when their
             // sort keys compare equal (with -k the key, not the whole line,
             // decides).
             lines.dedup_by(|a, b| {
-                compare_keys(&a.raw, &b.raw, key, separator, &args) == Ordering::Equal
+                compare_keys(&a.raw, &b.raw, key, separator, &args, mode) == Ordering::Equal
             });
         }
 
@@ -161,6 +162,86 @@ fn read_lines<R: BufRead>(
     true
 }
 
+/// Which comparison mode is active once GNU's "last mode flag wins" rule is
+/// applied. Clap only records presence, so argv order comes from `args_os()`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SortMode {
+    #[default]
+    Lexicographic,
+    Numeric,
+    General,
+    Human,
+    Month,
+}
+
+/// GNU lets the last of -n/-g/-h/-M on the command line decide the comparison
+/// mode (e.g. `sort -M -n` sorts numerically, not by month). Scan argv rather
+/// than the parsed flags, which lose their relative order.
+fn detect_last_mode() -> SortMode {
+    let mut mode = SortMode::Lexicographic;
+    let mut long_mode = false;
+    for arg in std::env::args_os() {
+        let text = arg.to_string_lossy();
+        if long_mode {
+            long_mode = false;
+            mode = match text.as_ref() {
+                "numeric-sort" => SortMode::Numeric,
+                "general-numeric-sort" => SortMode::General,
+                "human-numeric-sort" => SortMode::Human,
+                "month-sort" => SortMode::Month,
+                _ => mode,
+            };
+            continue;
+        }
+        if text == "--" {
+            break;
+        }
+        if let Some(value) = text.strip_prefix("--") {
+            match value {
+                "numeric-sort" => mode = SortMode::Numeric,
+                "general-numeric-sort" => mode = SortMode::General,
+                "human-numeric-sort" => mode = SortMode::Human,
+                "month-sort" => mode = SortMode::Month,
+                // GNU also accepts abbreviated long options such as --num.
+                _ if "numeric-sort".starts_with(value) && !value.is_empty() => {
+                    mode = SortMode::Numeric
+                }
+                _ if "general-numeric-sort".starts_with(value) && !value.is_empty() => {
+                    mode = SortMode::General
+                }
+                _ if "human-numeric-sort".starts_with(value) && !value.is_empty() => {
+                    mode = SortMode::Human
+                }
+                _ if "month-sort".starts_with(value) && !value.is_empty() => mode = SortMode::Month,
+                _ => {}
+            }
+            continue;
+        }
+        // Short options may be bundled (-rnM); the last mode letter in the
+        // bundle wins, but `-k` takes the next argument rather than letters.
+        if let Some(short) = text.strip_prefix('-') {
+            if short.is_empty() {
+                continue;
+            }
+            let mut chars = short.chars().peekable();
+            while let Some(c) = chars.next() {
+                mode = match c {
+                    'n' => SortMode::Numeric,
+                    'g' => SortMode::General,
+                    'h' => SortMode::Human,
+                    'M' => SortMode::Month,
+                    'k' | 't' | 'o' => {
+                        chars.next();
+                        mode
+                    }
+                    _ => mode,
+                };
+            }
+        }
+    }
+    mode
+}
+
 /// GNU rejects combining the numeric comparison families; the message names
 /// the two conflicting options in a fixed order (-g, -h, -n).
 fn check_numeric_exclusivity(args: &cli::Args) {
@@ -200,11 +281,12 @@ fn parse_separator(args: &cli::Args) -> Option<char> {
     }
 }
 
-/// GNU `-k F1[,F2]` key: fields are 1-indexed; the key spans field F1
+/// GNU `-k F1.C1[,F2.C2]` key: fields are 1-indexed; the key spans field F1
 /// through field F2 (inclusive), or through end of line when F2 is omitted.
-/// Per-key modifiers (`-k2n`, `-k2nr`, `-k2,3f`) overlay the global flags.
-/// Field-character offsets (`-k2.3`) and the M/R/V modifiers stay
-/// unsupported.
+/// Character offsets C1/C2 are 1-indexed within the field (after the
+/// separator); a zero offset means "start/end of field". Per-key modifiers
+/// (`-k2n`, `-k2nr`, `-k2,3f`) overlay the global flags. The M/R/V modifiers
+/// stay unsupported.
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyMods {
     numeric: bool,
@@ -219,21 +301,26 @@ struct KeyMods {
 struct KeySpec {
     start: usize,
     end: Option<usize>,
+    /// 1-indexed character offset within the start field (0 = field start).
+    start_char: usize,
+    /// 1-indexed character offset within the end field (0 = field end).
+    end_char: usize,
     mods: KeyMods,
     /// `-k2,1` style: end before start, GNU keeps an empty key.
     empty_key: bool,
 }
 
 fn parse_key_spec(spec: &str) -> KeySpec {
-    /// `2n` -> (2, mods); letters after the number are the modifiers. An
-    /// empty or non-numeric count gets GNU's two-part wording.
-    fn parse_part(part: &str, spec: &str, after_comma: bool) -> (usize, KeyMods) {
+    /// `2.3n` -> (2, 3, mods); letters after the optional `.C` are the
+    /// modifiers. An empty or non-numeric field count gets GNU's two-part
+    /// wording.
+    fn parse_part(part: &str, spec: &str, after_comma: bool) -> (usize, usize, KeyMods) {
         let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let (num_str, flags) = part.split_at(digits);
+        let (num_str, rest) = part.split_at(digits);
         let num: usize = num_str.parse().unwrap_or_else(|_| {
             // GNU: "invalid number at field start: invalid count at start
             // of ‘f’" (after a comma: "invalid number after ','").
-            let first = flags.chars().next().unwrap_or('\u{0}');
+            let first = rest.chars().next().unwrap_or('\u{0}');
             let where_ = if after_comma {
                 "invalid number after ','"
             } else {
@@ -242,6 +329,21 @@ fn parse_key_spec(spec: &str) -> KeySpec {
             eprintln!("sort: {}: invalid count at start of ‘{}’", where_, first);
             std::process::exit(2);
         });
+        // Optional 1-indexed character offset within the field.
+        let (char_offset, flags) = if let Some(tail) = rest.strip_prefix('.') {
+            let cdigits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let (c_str, flags) = tail.split_at(cdigits);
+            let c: usize = c_str.parse().unwrap_or_else(|_| {
+                eprintln!(
+                    "sort: stray character in field spec: invalid field specification ‘{}’",
+                    spec
+                );
+                std::process::exit(2);
+            });
+            (c, flags)
+        } else {
+            (0, rest)
+        };
         let mut mods = KeyMods::default();
         for c in flags.chars() {
             match c {
@@ -251,9 +353,8 @@ fn parse_key_spec(spec: &str) -> KeySpec {
                 'f' => mods.fold = true,
                 'b' => mods.blanks = true,
                 'r' => mods.reverse = true,
-                // .char offsets and the M/R/V modifiers are not supported;
-                // GNU: "stray character in field spec: invalid field
-                // specification ‘…’".
+                // The M/R/V modifiers are not supported; GNU: "stray
+                // character in field spec: invalid field specification ‘…’".
                 _ => {
                     eprintln!(
                         "sort: stray character in field spec: invalid field specification ‘{}’",
@@ -263,17 +364,17 @@ fn parse_key_spec(spec: &str) -> KeySpec {
                 }
             }
         }
-        (num, mods)
+        (num, char_offset, mods)
     }
 
     let (start_str, end_str) = match spec.split_once(',') {
         Some((s, e)) => (s, Some(e)),
         None => (spec, None),
     };
-    let (start, mut mods) = parse_part(start_str.trim(), spec, false);
-    let end = match end_str {
+    let (start, start_char, mut mods) = parse_part(start_str.trim(), spec, false);
+    let (end, end_char) = match end_str {
         Some(e) => {
-            let (num, end_mods) = parse_part(e.trim(), spec, true);
+            let (num, char_offset, end_mods) = parse_part(e.trim(), spec, true);
             // GNU: modifiers on the end field apply to the whole key.
             if end_mods.numeric {
                 mods.numeric = true;
@@ -293,9 +394,9 @@ fn parse_key_spec(spec: &str) -> KeySpec {
             if end_mods.reverse {
                 mods.reverse = true;
             }
-            Some(num)
+            (Some(num), char_offset)
         }
-        None => None,
+        None => (None, 0),
     };
     if start == 0 || end == Some(0) {
         eprintln!(
@@ -310,6 +411,8 @@ fn parse_key_spec(spec: &str) -> KeySpec {
     KeySpec {
         start,
         end,
+        start_char,
+        end_char,
         mods,
         empty_key,
     }
@@ -381,9 +484,11 @@ fn is_blank(b: u8) -> bool {
 }
 
 /// The comparison key for `line`: the whole line, or the substring spanning
-/// the selected fields. Fields beyond the end of the line are empty, and an
-/// end field beyond the line extends the key to the end of the line.
-fn extract_key(line: &[u8], key: Option<KeySpec>, separator: Option<char>) -> &[u8] {
+/// the selected fields and optional character offsets. Fields beyond the end
+/// of the line are empty, and an end field beyond the line extends the key to
+/// the end of the line. `-b` trims blanks at the start of the *key* (not the
+/// whole line), before character offsets are applied.
+fn extract_key(line: &[u8], key: Option<KeySpec>, separator: Option<char>, blanks: bool) -> &[u8] {
     let Some(spec) = key else {
         return line;
     };
@@ -394,11 +499,32 @@ fn extract_key(line: &[u8], key: Option<KeySpec>, separator: Option<char>) -> &[
     if spec.start > spans.len() {
         return b"";
     }
-    let start = spans[spec.start - 1].0;
-    let end = match spec.end {
+    let field_start = spans[spec.start - 1].0;
+    let field_end = match spec.end {
         Some(m) if m - 1 < spans.len() => spans[m - 1].1,
         _ => line.len(),
     };
+    let mut start = field_start;
+    let mut end = field_end;
+    if blanks {
+        start += line[start..end]
+            .iter()
+            .position(|b| *b != b' ' && *b != b'\t')
+            .unwrap_or(end - start);
+    }
+    // A 1-indexed character offset C starts after C-1 bytes of the field.
+    if spec.start_char > 0 {
+        start += (spec.start_char - 1).min(end - start);
+    }
+    if spec.end_char > 0 {
+        // The end offset is inclusive: -k2.2,2.3 covers characters 2 and 3.
+        end = start
+            .min(end)
+            .saturating_add(spec.end_char.min(end - start));
+    }
+    if start > end {
+        return b"";
+    }
     &line[start..end]
 }
 
@@ -416,21 +542,21 @@ fn compare_keys(
     key: Option<KeySpec>,
     separator: Option<char>,
     args: &cli::Args,
+    mode: SortMode,
 ) -> Ordering {
     let mods = key.map(|k| k.mods).unwrap_or_default();
-    let numeric = args.numeric || mods.numeric;
-    let general = args.general_numeric || mods.general;
-    let human = args.human_numeric || mods.human;
     let fold = args.ignore_case || mods.fold;
     let blanks = args.ignore_blanks || mods.blanks;
-    let ka = extract_key(a, key, separator);
-    let kb = extract_key(b, key, separator);
-    let (ka, kb) = if blanks {
-        (trim_leading_blanks(ka), trim_leading_blanks(kb))
-    } else {
-        (ka, kb)
-    };
-    let ord = if numeric {
+    let ka = extract_key(a, key, separator, blanks);
+    let kb = extract_key(b, key, separator, blanks);
+    // Per-key modifiers are applied first; global mode flags override them
+    // only when no mode was selected globally (GNU: last global flag wins).
+    let numeric = mode == SortMode::Numeric || mods.numeric;
+    let general = mode == SortMode::General || mods.general;
+    let human = mode == SortMode::Human || mods.human;
+    let ord = if mode == SortMode::Month {
+        month_number(ka).cmp(&month_number(kb))
+    } else if numeric {
         leading_number(&String::from_utf8_lossy(ka))
             .partial_cmp(&leading_number(&String::from_utf8_lossy(kb)))
             .unwrap_or(Ordering::Equal)
@@ -450,6 +576,27 @@ fn compare_keys(
     if mods.reverse { ord.reverse() } else { ord }
 }
 
+/// GNU `-M`: the leading (after optional blanks) three-letter English month
+/// abbreviation, case-insensitive, mapped to 1..=12. Unrecognized text maps
+/// to 0, so it sorts before January.
+fn month_number(key: &[u8]) -> u8 {
+    let text = trim_leading_blanks(key);
+    if text.len() < 3 {
+        return 0;
+    }
+    let abbrev = &text[..3];
+    const MONTHS: [&[u8; 3]; 12] = [
+        b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov",
+        b"Dec",
+    ];
+    for (i, month) in MONTHS.iter().enumerate() {
+        if abbrev.eq_ignore_ascii_case(*month) {
+            return i as u8 + 1;
+        }
+    }
+    0
+}
+
 /// Full floating-point value of `s` (leading blanks skip, scientific
 /// notation accepted); strings without a number are 0, like GNU -g.
 fn general_number(s: &str) -> f64 {
@@ -466,16 +613,15 @@ fn compare_lines(
     key: Option<KeySpec>,
     separator: Option<char>,
     args: &cli::Args,
+    mode: SortMode,
 ) -> Ordering {
-    let ord = compare_keys(a, b, key, separator, args);
+    let ord = compare_keys(a, b, key, separator, args, mode);
     if ord == Ordering::Equal && !args.unique {
         // -s disables the last-resort whole-line comparison; Rust's stable
         // sort preserves input order for equal keys.
         if !args.stable {
-            if args.ignore_blanks {
-                let (a_trim, b_trim) = (trim_leading_blanks(a), trim_leading_blanks(b));
-                return a_trim.cmp(b_trim);
-            }
+            // GNU's -b applies only to explicit key extraction; the
+            // last-resort whole-line comparison always uses raw bytes.
             return a.cmp(b);
         }
     }
@@ -498,9 +644,10 @@ fn first_disorder(
     key: Option<KeySpec>,
     separator: Option<char>,
     args: &cli::Args,
+    mode: SortMode,
 ) -> Option<usize> {
     lines.windows(2).position(|w| {
-        let cmp = compare_lines(&w[0].raw, &w[1].raw, key, separator, args);
+        let cmp = compare_lines(&w[0].raw, &w[1].raw, key, separator, args, mode);
         if args.reverse {
             // Reverse-sorted means non-increasing.
             cmp == Ordering::Less
