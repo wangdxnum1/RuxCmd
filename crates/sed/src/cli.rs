@@ -1,10 +1,12 @@
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use std::ffi::{OsStr, OsString};
 
 /// Stream editor for filtering and transforming text — a Windows port of the Linux sed command.
 ///
-/// Supported subset: `s/pat/rep/[g]`, `p`, `d`, `q` commands with optional
-/// addresses (line number, `$`, `/substring/`, and `addr,addr` ranges).
+/// Supported subset: `s/pat/rep/[g][N][p][i]`, `y`, `p`, `d`, `q`, `z`,
+/// `a`, `i`, `c` commands with optional addresses (line number, `$`,
+/// `/regex/`, `N~M`, `addr,addr` ranges) and `#` comments; scripts may be
+/// given with `-e`, `-f` or as the first operand.
 /// Matching uses POSIX BRE by default, or ERE with -E.
 #[derive(Parser, Debug)]
 #[command(name = "sed", version, about, disable_version_flag = true)]
@@ -48,6 +50,18 @@ pub struct Args {
     /// Show version information
     #[arg(short = 'V', long = "version", action = clap::ArgAction::Version)]
     pub version: (),
+
+    /// The `-e`/`-f` scripts in command-line order. clap keeps each option
+    /// separately; GNU compiles the scripts in the order they were given.
+    #[arg(skip)]
+    pub scripts: Vec<ScriptArg>,
+}
+
+/// One `-e` or `-f` option of the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptArg {
+    Expression(String),
+    File(String),
 }
 
 /// Parse the process arguments with GNU `sed -i[SUFFIX]` semantics: the
@@ -56,7 +70,44 @@ pub struct Args {
 /// operands positional. clap's `require_equals` covers `-i`, `-i=.bak` and
 /// `--in-place[=.bak]`; the attached short form is rewritten here first.
 pub fn parse_args() -> Args {
-    Args::parse_from(rewrite_attached_in_place(std::env::args_os()))
+    parse_from(std::env::args_os())
+}
+
+pub fn parse_from(argv: impl IntoIterator<Item = OsString>) -> Args {
+    let argv: Vec<OsString> = rewrite_attached_in_place(argv);
+    let mut command = Args::command();
+    let matches = command
+        .try_get_matches_from_mut(&argv)
+        .unwrap_or_else(|error| error.exit());
+    let mut args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    // clap reports the argv index of every value, so sorting by it restores
+    // the order the options were given in.
+    let mut positioned = scripts_of(&matches, "expressions", ScriptArg::Expression);
+    positioned.extend(scripts_of(&matches, "script_files", ScriptArg::File));
+    positioned.sort_by_key(|(index, _)| *index);
+    args.scripts = positioned.into_iter().map(|(_, script)| script).collect();
+    args
+}
+
+/// The values of one repeated option with their argv index.
+fn scripts_of(
+    matches: &clap::ArgMatches,
+    id: &str,
+    make: fn(String) -> ScriptArg,
+) -> Vec<(usize, ScriptArg)> {
+    let values: Vec<&str> = matches
+        .get_many::<String>(id)
+        .map(|values| values.map(String::as_str).collect())
+        .unwrap_or_default();
+    let indices: Vec<usize> = matches
+        .indices_of(id)
+        .map(|indices| indices.collect())
+        .unwrap_or_default();
+    indices
+        .into_iter()
+        .zip(values)
+        .map(|(index, value)| (index, make(value.to_string())))
+        .collect()
 }
 
 fn rewrite_attached_in_place(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
@@ -97,7 +148,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Args {
-        Args::parse_from(rewrite_attached_in_place(args.iter().map(OsString::from)))
+        parse_from(args.iter().map(OsString::from))
     }
 
     #[test]
@@ -160,5 +211,28 @@ mod tests {
         assert!(args.quiet);
         let args = parse(&["sed", "--silent", "2p"]);
         assert!(args.quiet);
+    }
+
+    #[test]
+    fn scripts_keep_command_line_order() {
+        let args = parse(&[
+            "sed",
+            "-e",
+            "s/a/x/",
+            "--file=one.sed",
+            "-f",
+            "two.sed",
+            "--expression=s/b/y/",
+        ]);
+        assert_eq!(
+            args.scripts,
+            vec![
+                ScriptArg::Expression("s/a/x/".to_string()),
+                ScriptArg::File("one.sed".to_string()),
+                ScriptArg::File("two.sed".to_string()),
+                ScriptArg::Expression("s/b/y/".to_string()),
+            ]
+        );
+        assert_eq!(parse(&["sed", "s/a/x/", "f.txt"]).scripts, Vec::new());
     }
 }

@@ -87,18 +87,43 @@ fn inline_change_evaluates_later_commands() {
     );
 }
 
-// --- Bug 5: step address 0 must be rejected at parse time ---
+// --- Bug 5 (Round 44): `N~0` was rejected. GNU accepts a zero step: the
+// address degenerates into the plain line address. Only a bare line address
+// 0 is an error, unless a regex follows it. Re-derived from GNU sed 4.9. ---
 
 #[test]
-fn step_address_zero_errors() {
-    for script in ["1~0p", "0~0p", "2~0d"] {
+fn zero_step_address_is_the_plain_line_address() {
+    let out = sed(&["1~0p"], b"a\nb\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        out.stdout, b"a\na\nb\n",
+        "GNU: printf 'a\\nb\\n' | sed '1~0p'"
+    );
+    let out = sed(&["2~0d"], b"a\nb\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.stdout, b"a\n", "GNU: printf 'a\\nb\\n' | sed '2~0d'");
+}
+
+#[test]
+fn line_address_zero_errors_unless_a_regex_follows() {
+    for script in ["0d", "0c x", "0!d", "0,+1d", "0,2d", "0~0p"] {
         let out = sed(&[script], b"a\nb\n");
         assert_eq!(out.status.code(), Some(1), "script {script} must fail");
         assert_eq!(out.stdout, b"", "script {script} must not emit output");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("invalid step address"),
+            stderr.contains("invalid usage of line address 0"),
             "stderr for {script} was: {stderr}"
         );
     }
+}
+
+#[test]
+fn zero_address_with_regex_end_starts_at_the_first_line() {
+    let out = sed(&["0,/b/d"], b"a\nb\nc\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        out.stdout, b"c\n",
+        "GNU: printf 'a\\nb\\nc\\n' | sed '0,/b/d'"
+    );
 }

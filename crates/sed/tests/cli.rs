@@ -297,7 +297,9 @@ fn unreadable_file_errors_but_remaining_files_process() {
         ],
         b"",
     );
-    assert_eq!(out.status.code(), Some(1));
+    // GNU sed: an unreadable input file is EXIT_BAD_INPUT (2); the later
+    // files are still processed.
+    assert_eq!(out.status.code(), Some(2));
     assert_eq!(out.stdout, b"dog\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("can't read"), "stderr was: {}", stderr);

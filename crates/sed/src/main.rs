@@ -1,5 +1,6 @@
 mod cli;
 
+use cli::ScriptArg;
 // fancy-regex (re-exported from ruxcmd-core) matches on raw bytes and
 // implements the BRE/ERE back references that GNU sed supports; the plain
 // `regex` crate would reject them at compile time.
@@ -10,11 +11,20 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// GNU exit status for an input file that could not be read.
+const EXIT_BAD_INPUT: u8 = 2;
+/// GNU exit status for a script file that could not be opened.
+const EXIT_SCRIPT_UNREADABLE: u8 = 4;
+/// GNU sed version whose `v` command requirements this implementation meets.
+const SED_VERSION: &str = "4.9";
+
 // ---------- script model ----------
 
-/// One address: a line number, `$` (last line), a basic regular
-/// expression between slashes (compiled at parse time), or a step
-/// address `N~M` (every Mth line starting at N; `0~M` = every Mth line).
+/// One address: a line number, `$` (last line), a basic regular expression
+/// between slashes (compiled at parse time), or a step address `N~M` (every
+/// Mth line starting at N; `0~M` = every Mth line). `+K` and `~M` are only
+/// valid as the second address of a range and are resolved against the line
+/// where the range opened. `Always` is GNU's null address (`+0`, `~0`).
 #[derive(Debug, Clone)]
 enum Address {
     Line(u64),
@@ -24,24 +34,35 @@ enum Address {
         start: u64,
         step: u64,
     },
-    /// `+K`: the Kth line after the current line (only valid as addr2).
+    /// `+K`: the range ends K lines after it opened.
     Relative(u64),
+    /// `~M`: the range ends at the next multiple of M.
+    StepMod(u64),
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineInfo {
+    number: u64,
+    /// No further line follows in this stream (GNU `test_eof`).
+    is_last: bool,
 }
 
 impl Address {
-    fn matches(&self, pattern_space: &[u8], line_num: u64, is_last: bool) -> bool {
+    /// GNU `match_an_address_p`. `end_line` is the end line computed for
+    /// `+K`/`~M` when their range opened.
+    fn matches(&self, pattern_space: &[u8], line: LineInfo, end_line: u64) -> bool {
         match self {
-            Address::Line(n) => line_num == *n,
-            Address::LastLine => is_last,
+            Address::Line(n) => line.number == *n,
+            Address::LastLine => line.is_last,
             // fancy-regex only errors at match time on runtime limits
             // (e.g. backtracking); such a line counts as non-matching.
             Address::Regex(re) => re.is_match(pattern_space).unwrap_or(false),
             Address::Step { start, step } => {
-                *step > 0 && line_num >= *start && (line_num - *start).is_multiple_of(*step)
+                *step > 0 && line.number >= *start && (line.number - *start).is_multiple_of(*step)
             }
-            // `+K` is resolved relative to the range's start line in the
-            // executor (it is never a standalone address).
-            Address::Relative(_) => false,
+            Address::Relative(_) | Address::StepMod(_) => line.number >= end_line,
+            Address::Always => true,
         }
     }
 }
@@ -71,7 +92,15 @@ enum CmdKind {
     Change(Vec<u8>),
     /// `z`: clear the pattern space (GNU extension).
     Clear,
-    Quit,
+    /// `q [N]`: quit after this line with exit status N.
+    Quit(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeState {
+    Inactive,
+    Active,
+    Closed,
 }
 
 #[derive(Debug, Clone)]
@@ -83,402 +112,929 @@ struct Command {
     kind: CmdKind,
 }
 
+impl Command {
+    /// GNU `match_address_p`: the two-address state machine. `state` and
+    /// `end_line` belong to this command for the lifetime of one stream.
+    fn selected(
+        &self,
+        state: &mut RangeState,
+        end_line: &mut u64,
+        pattern_space: &[u8],
+        line: LineInfo,
+    ) -> bool {
+        let (Some(addr1), Some(addr2)) = (&self.addr1, &self.addr2) else {
+            return match &self.addr1 {
+                Some(address) => address.matches(pattern_space, line, *end_line),
+                None => true,
+            };
+        };
+        let matches = |address: &Address| address.matches(pattern_space, line, *end_line);
+        if *state != RangeState::Active {
+            match addr1 {
+                // A numeric first address is an absolute position: the range
+                // starts at that line and never reopens once it has closed.
+                Address::Line(n) => {
+                    if *state == RangeState::Closed || line.number < *n {
+                        return false;
+                    }
+                }
+                address => {
+                    if !matches(address) {
+                        return false;
+                    }
+                }
+            }
+            *state = RangeState::Active;
+            match addr2 {
+                // Never tested on the line that opened the range.
+                Address::Regex(_) => return true,
+                Address::Line(n) => {
+                    if line.number >= *n {
+                        *state = RangeState::Closed;
+                    }
+                    return line.number <= *n || matches(addr1);
+                }
+                Address::Relative(k) => {
+                    *end_line = line.number.wrapping_add(*k);
+                    return true;
+                }
+                Address::StepMod(m) => {
+                    *end_line = line.number.wrapping_add(*m) - line.number % *m;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        match addr2 {
+            Address::Line(n) => {
+                if line.number >= *n {
+                    *state = RangeState::Closed;
+                }
+                line.number <= *n
+            }
+            Address::Relative(_) | Address::StepMod(_) => {
+                if line.number >= *end_line {
+                    *state = RangeState::Closed;
+                }
+                true
+            }
+            address => {
+                if matches(address) {
+                    *state = RangeState::Closed;
+                }
+                true
+            }
+        }
+    }
+}
+
 // ---------- script parsing ----------
+
+/// Where a script came from. GNU reports `-e` errors as
+/// `-e expression #N, char P` (P = characters consumed so far) and `-f`
+/// errors as `file NAME line L`.
+enum Origin {
+    Expression(usize),
+    File(String),
+}
+
+/// An a/i/c text block that is still open: its last line ended in a
+/// backslash, so it continues in the next script source (`sed -e 'a\' -e x`).
+struct PendingText {
+    buf: Vec<u8>,
+    /// Index of the a/i/c command the text belongs to.
+    target: usize,
+}
+
+fn is_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
 
 struct ExprParser<'a> {
     src: &'a [u8],
     pos: usize,
-    expr_no: usize,
+    origin: &'a Origin,
     extended: bool,
 }
 
 impl<'a> ExprParser<'a> {
-    fn new(src: &'a str, expr_no: usize, extended: bool) -> Self {
+    fn new(src: &'a str, origin: &'a Origin, extended: bool) -> Self {
         ExprParser {
             src: src.as_bytes(),
             pos: 0,
-            expr_no,
+            origin,
             extended,
         }
     }
 
-    fn error(&self, pos: usize, msg: &str) -> String {
-        format!(
-            "sed: -e expression #{}, char {}: {}",
-            self.expr_no,
-            pos + 1,
-            msg
-        )
+    /// GNU `bad_prog`: the position is the number of characters consumed.
+    fn error(&self, msg: &str) -> String {
+        format!("{}: {msg}", self.location())
+    }
+
+    /// `sed: -e expression #N, char P` or `sed: file NAME line L`.
+    fn location(&self) -> String {
+        match self.origin {
+            Origin::Expression(number) => {
+                format!("sed: -e expression #{number}, char {}", self.pos)
+            }
+            Origin::File(name) => {
+                let line = 1 + self.src[..self.pos]
+                    .iter()
+                    .filter(|&&byte| byte == b'\n')
+                    .count();
+                format!("sed: file {name} line {line}")
+            }
+        }
     }
 
     fn peek(&self) -> Option<u8> {
         self.src.get(self.pos).copied()
     }
 
-    fn skip_blanks(&mut self) {
-        while matches!(self.peek(), Some(b' ') | Some(b'\t')) {
+    /// GNU `inchar`.
+    fn inchar(&mut self) -> Option<u8> {
+        let byte = self.peek();
+        if byte.is_some() {
             self.pos += 1;
+        }
+        byte
+    }
+
+    /// GNU `in_nonblank`: the next character, skipping blanks (space, tab).
+    fn in_nonblank(&mut self) -> Option<u8> {
+        while matches!(self.peek(), Some(b' ' | b'\t')) {
+            self.pos += 1;
+        }
+        self.inchar()
+    }
+
+    /// GNU `in_integer`: a decimal number starting at `first` (already
+    /// consumed); the character that ends the number is pushed back.
+    fn in_integer(&mut self, first: Option<u8>) -> u64 {
+        let mut number = 0u64;
+        let mut ch = first;
+        while let Some(byte) = ch {
+            if !byte.is_ascii_digit() {
+                break;
+            }
+            number = number.wrapping_mul(10).wrapping_add((byte - b'0') as u64);
+            ch = self.inchar();
+        }
+        if ch.is_some() {
+            self.pos -= 1;
+        }
+        number
+    }
+
+    /// GNU `read_end_of_cmd`: after a command without arguments only a
+    /// comment, `}`, a newline, `;` or the end of the script may follow.
+    fn read_end_of_cmd(&mut self) -> Result<(), String> {
+        match self.in_nonblank() {
+            None | Some(b'\n' | b';') => Ok(()),
+            Some(b'}' | b'#') => {
+                self.pos -= 1;
+                Ok(())
+            }
+            Some(_) => Err(self.error("extra characters after command")),
         }
     }
 
-    fn skip_blanks_and_semicolons(&mut self) {
-        while matches!(self.peek(), Some(b' ') | Some(b'\t') | Some(b';')) {
-            self.pos += 1;
+    /// GNU `read_label`: the argument of `v` up to a blank, `;`, `}` or `#`.
+    fn read_label(&mut self) -> Vec<u8> {
+        let mut label = Vec::new();
+        let mut ch = self.in_nonblank();
+        while let Some(byte) = ch {
+            if matches!(byte, b' ' | b'\t' | b'\n' | b';' | b'}' | b'#') {
+                break;
+            }
+            label.push(byte);
+            ch = self.inchar();
         }
+        if ch.is_some() {
+            self.pos -= 1;
+        }
+        label
     }
 
-    /// Read a `/regex/` address. Only `\/` collapses to a literal slash; any
-    /// other backslash sequence passes through to the BRE engine.
-    fn read_address_regex(&mut self) -> Result<Regex, String> {
-        let mut pattern = Vec::new();
+    /// GNU `match_slash`: read up to `delimiter`. `\delimiter` is the
+    /// literal delimiter and a backslash before a newline continues the
+    /// text on the next line; every other backslash sequence is preserved
+    /// (the BRE engine and the replacement expander own them).
+    fn match_slash(
+        &mut self,
+        delimiter: u8,
+        regex: bool,
+        unterminated: &str,
+    ) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
         loop {
-            match self.peek() {
-                None => {
-                    return Err(self.error(self.pos, "unterminated address regular expression"));
+            match self.inchar() {
+                // GNU pushes a newline back so the error names the line the
+                // command started on.
+                None => return Err(self.error(unterminated)),
+                Some(b'\n') => {
+                    self.pos -= 1;
+                    return Err(self.error(unterminated));
                 }
-                Some(b'\\') => {
-                    self.pos += 1;
-                    match self.peek() {
-                        None => {
-                            return Err(
-                                self.error(self.pos, "unterminated address regular expression")
-                            );
+                Some(byte) if byte == delimiter => return Ok(out),
+                Some(b'\\') => match self.inchar() {
+                    None => return Err(self.error(unterminated)),
+                    Some(b'\n') => {}
+                    Some(escaped) => {
+                        if escaped != delimiter || (!regex && escaped == b'&') {
+                            out.push(b'\\');
                         }
-                        Some(b'/') => {
-                            pattern.push(b'/');
-                            self.pos += 1;
-                        }
-                        Some(escaped) => {
-                            pattern.push(b'\\');
-                            pattern.push(escaped);
-                            self.pos += 1;
-                        }
+                        out.push(escaped);
                     }
-                }
-                Some(b'/') => {
-                    self.pos += 1;
-                    break;
-                }
-                Some(byte) => {
-                    pattern.push(byte);
-                    self.pos += 1;
-                }
+                },
+                Some(byte) => out.push(byte),
             }
         }
-        compile_bre(&pattern, self.expr_no, self.extended)
     }
 
-    fn parse_address(&mut self) -> Result<Option<Address>, String> {
-        match self.peek() {
-            Some(b'$') => {
-                self.pos += 1;
-                Ok(Some(Address::LastLine))
-            }
-            Some(c) if c.is_ascii_digit() => {
-                let start = self.pos;
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-                let digits = std::str::from_utf8(&self.src[start..self.pos]).unwrap_or_default();
-                let n = digits.parse().unwrap_or(u64::MAX);
-                // GNU `N~M`: every Mth line starting at N (0~M = every Mth line).
-                if self.peek() == Some(b'~') {
-                    self.pos += 1;
-                    let step_start = self.pos;
-                    while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                        self.pos += 1;
+    /// GNU `compile_address`; `ch` is the first character of the address
+    /// (already consumed). `Ok(None)` means it does not start an address.
+    fn compile_address(&mut self, ch: Option<u8>) -> Result<Option<Address>, String> {
+        let Some(ch) = ch else {
+            return Ok(None);
+        };
+        match ch {
+            b'/' | b'\\' => {
+                let delimiter = if ch == b'\\' { self.inchar() } else { Some(ch) };
+                let Some(delimiter) = delimiter else {
+                    return Err(self.error("unterminated address regex"));
+                };
+                let pattern = self.match_slash(delimiter, true, "unterminated address regex")?;
+                // GNU modifiers `I` (ignore case) and `M`.
+                let mut case_insensitive = false;
+                let mut modifier = self.in_nonblank();
+                while let Some(byte) = modifier {
+                    match byte {
+                        b'I' => case_insensitive = true,
+                        b'M' => {}
+                        _ => {
+                            self.pos -= 1;
+                            break;
+                        }
                     }
-                    if step_start == self.pos {
-                        return Err(self.error(step_start, "invalid address step"));
+                    modifier = self.in_nonblank();
+                }
+                let regex = self.compile_regex(&pattern, case_insensitive)?;
+                Ok(Some(Address::Regex(regex)))
+            }
+            byte if byte.is_ascii_digit() => {
+                let number = self.in_integer(Some(byte));
+                let next = self.in_nonblank();
+                if next == Some(b'~') {
+                    let step_start = self.in_nonblank();
+                    let step = self.in_integer(step_start);
+                    if step > 0 {
+                        return Ok(Some(Address::Step {
+                            start: number,
+                            step,
+                        }));
                     }
-                    let m_digits =
-                        std::str::from_utf8(&self.src[step_start..self.pos]).unwrap_or_default();
-                    let m = m_digits.parse().unwrap_or(u64::MAX);
-                    if m == 0 {
-                        return Err(self.error(step_start, "invalid step address"));
-                    }
-                    return Ok(Some(Address::Step { start: n, step: m }));
+                } else if next.is_some() {
+                    self.pos -= 1;
                 }
-                Ok(Some(Address::Line(n)))
+                Ok(Some(Address::Line(number)))
             }
-            Some(b'+') => {
-                self.pos += 1;
-                let rel_start = self.pos;
-                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-                if rel_start == self.pos {
-                    return Err(self.error(rel_start, "invalid relative address"));
-                }
-                let digits =
-                    std::str::from_utf8(&self.src[rel_start..self.pos]).unwrap_or_default();
-                Ok(Some(Address::Relative(digits.parse().unwrap_or(u64::MAX))))
+            b'+' | b'~' => {
+                let step_start = self.in_nonblank();
+                let step = self.in_integer(step_start);
+                Ok(Some(match (step, ch) {
+                    (0, _) => Address::Always,
+                    (_, b'+') => Address::Relative(step),
+                    (_, _) => Address::StepMod(step),
+                }))
             }
-            Some(b'/') => {
-                self.pos += 1;
-                Ok(Some(Address::Regex(self.read_address_regex()?)))
-            }
+            b'$' => Ok(Some(Address::LastLine)),
             _ => Ok(None),
         }
     }
 
-    fn parse_translit(&mut self) -> Result<CmdKind, String> {
-        // Entry position: the delimiter right after the `y`.
-        let start = self.pos;
-        let delimiter = match self.peek() {
-            Some(c) if c != b'\\' && !c.is_ascii_whitespace() => c,
-            _ => return Err(self.error(start, "unterminated `y' command")),
-        };
-        self.pos += 1;
-        let from = decode_translit_escapes(&self.read_delimited(delimiter)?, delimiter);
-        let to = decode_translit_escapes(&self.read_delimited(delimiter)?, delimiter);
-        if from.len() != to.len() {
-            // GNU reports the position of the closing delimiter.
-            return Err(self.error(
-                self.pos - 1,
-                "strings for `y' command are different lengths",
-            ));
-        }
-        Ok(CmdKind::Translit { from, to })
-    }
-
-    fn parse_substitute(&mut self) -> Result<CmdKind, String> {
-        // Entry position: the delimiter right after the `s`.
-        let start = self.pos;
-        let delimiter = match self.peek() {
-            Some(c) if c != b'\\' && !c.is_ascii_whitespace() => c,
-            _ => return Err(self.error(start, "unterminated `s' command")),
-        };
-        self.pos += 1;
-        let pattern = self.read_delimited(delimiter)?;
-        let replacement = self.read_delimited(delimiter)?;
-
+    /// GNU `mark_subst_opts`: the flags of `s///`. Blanks may separate
+    /// them; each of `p`, `g` and the occurrence number may be given once.
+    fn mark_subst_opts(&mut self) -> Result<(bool, bool, bool, u32), String> {
         let mut global = false;
         let mut print = false;
         let mut case_insensitive = false;
         let mut nth: Option<u32> = None;
         loop {
-            match self.peek() {
-                Some(b'g') => {
-                    global = true;
-                    self.pos += 1;
-                }
+            let byte = self.in_nonblank();
+            match byte {
+                Some(b'i' | b'I') => case_insensitive = true,
                 Some(b'p') => {
+                    if print {
+                        return Err(self.error("multiple `p' options to `s' command"));
+                    }
                     print = true;
-                    self.pos += 1;
                 }
-                Some(b'i' | b'I') => {
-                    case_insensitive = true;
-                    self.pos += 1;
-                }
-                Some(c) if c.is_ascii_digit() => {
-                    let start = self.pos;
-                    while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                        self.pos += 1;
+                Some(b'g') => {
+                    if global {
+                        return Err(self.error("multiple `g' options to `s' command"));
                     }
-                    let digits =
-                        std::str::from_utf8(&self.src[start..self.pos]).unwrap_or_default();
-                    nth = digits.parse().ok();
-                    if nth.is_none() {
-                        return Err(self.error(start, "invalid occurrence number"));
-                    }
+                    global = true;
                 }
-                Some(c) if c.is_ascii_whitespace() || c == b';' => break,
-                Some(_) => return Err(self.error(self.pos, "unknown option to `s'")),
-                None => break,
-            }
-        }
-
-        // Translate the BRE/ERE first; prepending (?i) before translation
-        // would escape the inline flag into a literal. Both dialects go
-        // through the fancy-regex paths so back references work like GNU's.
-        let translated = if self.extended {
-            bre::to_regex_ere_fancy(&String::from_utf8_lossy(&pattern))
-        } else {
-            bre::to_regex_fancy(&String::from_utf8_lossy(&pattern))
-        }
-        .map_err(|e| format!("sed: -e expression #{}: {}", self.expr_no, e))?;
-        let re = compile_bre_flags(&translated, case_insensitive, self.expr_no)?;
-
-        Ok(CmdKind::Substitute {
-            re,
-            replacement,
-            global,
-            print,
-            nth: nth.unwrap_or(1),
-        })
-    }
-
-    /// Read a `delim...delim` section of the `s` command. Only `\delim`
-    /// collapses to a literal delimiter; every other backslash sequence is
-    /// preserved (the BRE engine and the replacement expander own them).
-    fn read_delimited(&mut self, delimiter: u8) -> Result<Vec<u8>, String> {
-        let mut out = Vec::new();
-        loop {
-            match self.peek() {
-                None => return Err(self.error(self.pos, "unterminated `s' command")),
-                Some(b'\\') => {
-                    self.pos += 1;
-                    match self.peek() {
-                        None => return Err(self.error(self.pos, "unterminated `s' command")),
-                        Some(d) if d == delimiter => {
-                            out.push(d);
-                            self.pos += 1;
+                Some(digit) if digit.is_ascii_digit() => {
+                    if nth.is_some() {
+                        return Err(self.error("multiple number options to `s' command"));
+                    }
+                    let mut number = u32::from(digit - b'0');
+                    let mut next = self.inchar();
+                    while let Some(digit) = next {
+                        if !digit.is_ascii_digit() {
+                            break;
                         }
-                        Some(escaped) => {
-                            out.push(b'\\');
-                            out.push(escaped);
-                            self.pos += 1;
-                        }
+                        number = number
+                            .wrapping_mul(10)
+                            .wrapping_add(u32::from(digit - b'0'));
+                        next = self.inchar();
                     }
+                    if next.is_some() {
+                        self.pos -= 1;
+                    }
+                    if number == 0 {
+                        return Err(self.error("number option to `s' command may not be zero"));
+                    }
+                    nth = Some(number);
                 }
-                Some(c) if c == delimiter => {
-                    self.pos += 1;
+                Some(b'}' | b'#') => {
+                    self.pos -= 1;
                     break;
                 }
-                Some(byte) => {
-                    out.push(byte);
-                    self.pos += 1;
+                None | Some(b'\n' | b';') => break,
+                // GNU accepts a CRLF line ending here and nothing else.
+                Some(b'\r') if self.peek() == Some(b'\n') => break,
+                Some(_) => return Err(self.error("unknown option to `s'")),
+            }
+        }
+        Ok((global, print, case_insensitive, nth.unwrap_or(1)))
+    }
+
+    /// GNU `read_text`: collect the text of `a`/`i`/`c` into `text.buf`.
+    /// `lead` is the character GNU hands over after the command:
+    /// `Some(b'\n')` starts a text line, `None` is EOF right after the
+    /// backslash. Returns false while the text stays open (its last line
+    /// ended in a backslash).
+    fn read_text(&mut self, text: &mut PendingText, lead: Option<u8>) -> bool {
+        let Some(lead) = lead else {
+            return false;
+        };
+        if lead != b'\n' {
+            text.buf.push(lead);
+        }
+        let mut ch = self.inchar();
+        while let Some(byte) = ch {
+            if byte == b'\n' {
+                break;
+            }
+            if byte == b'\\' {
+                ch = self.inchar();
+                if ch.is_some() {
+                    text.buf.push(b'\\');
                 }
             }
+            let Some(byte) = ch else {
+                text.buf.push(b'\n');
+                return false;
+            };
+            text.buf.push(byte);
+            ch = self.inchar();
+        }
+        text.buf.push(b'\n');
+        true
+    }
+
+    /// GNU `normalize_text` for a/i/c text and the `y` sets: `\a \f \n \r
+    /// \t \v`, `\dNNN` `\oNNN` `\xHH` and `\cX` become single bytes, a
+    /// backslash before a newline (a continued text line) yields one `\n`,
+    /// and any other backslash is dropped.
+    fn normalize_text(&self, raw: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] != b'\\' || i + 1 >= raw.len() {
+                out.push(raw[i]);
+                i += 1;
+                continue;
+            }
+            let (byte, next) = match raw[i + 1] {
+                b'a' => (0x07, i + 2),
+                b'f' => (0x0c, i + 2),
+                b'\n' | b'n' => (b'\n', i + 2),
+                b'r' => (b'\r', i + 2),
+                b't' => (b'\t', i + 2),
+                b'v' => (0x0b, i + 2),
+                b'd' => convert_number(raw, i + 1, 10),
+                b'x' => convert_number(raw, i + 1, 16),
+                b'o' => convert_number(raw, i + 1, 8),
+                b'c' => {
+                    // `\c` as the last two characters of the text yields nothing.
+                    if i + 2 >= raw.len() {
+                        i += 2;
+                        continue;
+                    }
+                    out.push(raw[i + 2].to_ascii_uppercase() ^ 0x40);
+                    if raw[i + 2] == b'\\' {
+                        if raw.get(i + 3) != Some(&b'\\') {
+                            return Err(self.error("recursive escaping after \\c not allowed"));
+                        }
+                        i += 5;
+                    } else {
+                        i += 3;
+                    }
+                    continue;
+                }
+                // The backslash is dropped; the character stands for itself.
+                byte => (byte, i + 2),
+            };
+            out.push(byte);
+            i = next;
         }
         Ok(out)
     }
-}
 
-fn compile_bre_flags(
-    translated: &str,
-    case_insensitive: bool,
-    expr_no: usize,
-) -> Result<Regex, String> {
-    let source = if case_insensitive {
-        format!("(?i){translated}")
-    } else {
-        translated.to_string()
-    };
-    Regex::new(&source).map_err(|e| format!("sed: -e expression #{expr_no}: invalid BRE: {e}"))
-}
+    /// GNU `compile_program`: parse commands up to the end of this source.
+    /// `first_script` marks the first script overall (`#n` is only magic
+    /// there). Returns true when `#n` asked for quiet mode.
+    fn compile_program(
+        &mut self,
+        commands: &mut Vec<Command>,
+        pending: &mut Option<PendingText>,
+        first_script: bool,
+    ) -> Result<bool, String> {
+        let mut quiet = false;
+        // A text block left open by the previous script source continues here.
+        if let Some(mut text) = pending.take() {
+            if self.read_text(&mut text, Some(b'\n')) {
+                let normalized = self.normalize_text(&text.buf)?;
+                set_text(commands, text.target, normalized);
+            } else {
+                *pending = Some(text);
+            }
+        }
 
-fn compile_bre(pattern: &[u8], expr_no: usize, extended: bool) -> Result<Regex, String> {
-    let source = String::from_utf8_lossy(pattern).into_owned();
-    let translated = if extended {
-        bre::to_regex_ere_fancy(&source)
-    } else {
-        bre::to_regex_fancy(&source)
+        loop {
+            // GNU skips `;` and all whitespace between commands, newlines included.
+            while matches!(self.peek(), Some(b';')) || self.peek().is_some_and(is_space) {
+                self.pos += 1;
+            }
+            let Some(ch) = self.inchar() else {
+                break;
+            };
+
+            let mut addr1 = None;
+            let mut addr2 = None;
+            let mut ch = Some(ch);
+            if let Some(address) = self.compile_address(ch)? {
+                if matches!(address, Address::Relative(_) | Address::StepMod(_)) {
+                    return Err(self.error("invalid usage of +N or ~N as first address"));
+                }
+                addr1 = Some(address);
+                ch = self.in_nonblank();
+                if ch == Some(b',') {
+                    let first = self.in_nonblank();
+                    let Some(address) = self.compile_address(first)? else {
+                        return Err(self.error("unexpected `,'"));
+                    };
+                    addr2 = Some(address);
+                    ch = self.in_nonblank();
+                }
+                let regex_follows = matches!(addr2, Some(Address::Regex(_)));
+                if matches!(addr1, Some(Address::Line(0))) && !regex_follows {
+                    return Err(self.error("invalid usage of line address 0"));
+                }
+            }
+
+            let mut negated = false;
+            if ch == Some(b'!') {
+                negated = true;
+                ch = self.in_nonblank();
+                if ch == Some(b'!') {
+                    return Err(self.error("multiple `!'s"));
+                }
+            }
+            let Some(cmd) = ch else {
+                return Err(self.error("missing command"));
+            };
+
+            let kind = match cmd {
+                b'#' => {
+                    if addr1.is_some() {
+                        return Err(self.error("comments don't accept any addresses"));
+                    }
+                    // `#n` as the very first characters of the first script
+                    // turns the default output off.
+                    if first_script && self.pos == 1 && self.peek() == Some(b'n') {
+                        quiet = true;
+                    }
+                    while let Some(byte) = self.inchar() {
+                        if byte == b'\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                b'v' => {
+                    let label = self.read_label();
+                    let version = if label.is_empty() {
+                        "4.0"
+                    } else {
+                        std::str::from_utf8(&label).unwrap_or_default()
+                    };
+                    if version_is_newer(version, SED_VERSION) {
+                        return Err(self.error("expected newer version of sed"));
+                    }
+                    continue;
+                }
+                b's' => {
+                    let Some(delimiter) = self.inchar() else {
+                        return Err(self.error("unterminated `s' command"));
+                    };
+                    let pattern = self.match_slash(delimiter, true, "unterminated `s' command")?;
+                    let replacement =
+                        self.match_slash(delimiter, false, "unterminated `s' command")?;
+                    let (global, print, case_insensitive, nth) = self.mark_subst_opts()?;
+                    // Translate the BRE/ERE first; prepending (?i) before
+                    // translation would escape the inline flag into a literal.
+                    // Both dialects go through the fancy-regex paths so back
+                    // references work like GNU's.
+                    let translated = if self.extended {
+                        bre::to_regex_ere_fancy(&String::from_utf8_lossy(&pattern))
+                    } else {
+                        bre::to_regex_fancy(&String::from_utf8_lossy(&pattern))
+                    }
+                    .map_err(|e| format!("{}: {e}", self.prefix()))?;
+                    let re = self.compile_regex_translated(&translated, case_insensitive)?;
+
+                    CmdKind::Substitute {
+                        re,
+                        replacement,
+                        global,
+                        print,
+                        nth,
+                    }
+                }
+                b'y' => {
+                    let Some(delimiter) = self.inchar() else {
+                        return Err(self.error("unterminated `y' command"));
+                    };
+                    let from = self.match_slash(delimiter, false, "unterminated `y' command")?;
+                    let from = self.normalize_text(&from)?;
+                    let to = self.match_slash(delimiter, false, "unterminated `y' command")?;
+                    let to = self.normalize_text(&to)?;
+                    if from.len() != to.len() {
+                        return Err(self.error("strings for `y' command are different lengths"));
+                    }
+                    self.read_end_of_cmd()?;
+                    CmdKind::Translit { from, to }
+                }
+                b'a' | b'i' | b'c' => {
+                    // GNU: `a\` + newline starts a block of text lines; any
+                    // other character starts a one-line text that runs to the
+                    // end of the line (`;` included). Leading blanks are
+                    // skipped. Nothing at all is an error; a lone backslash
+                    // at the end of the script gives empty text.
+                    let lead = match self.in_nonblank() {
+                        None => return Err(self.error("expected \\ after `a', `c' or `i'")),
+                        Some(b'\\') => self.inchar(),
+                        Some(_) => {
+                            self.pos -= 1;
+                            Some(b'\n')
+                        }
+                    };
+                    let kind = match cmd {
+                        b'a' => CmdKind::Append(Vec::new()),
+                        b'i' => CmdKind::Insert(Vec::new()),
+                        _ => CmdKind::Change(Vec::new()),
+                    };
+                    let target = commands.len();
+                    commands.push(Command {
+                        addr1,
+                        addr2,
+                        negated,
+                        kind,
+                    });
+                    let mut text = PendingText {
+                        buf: Vec::new(),
+                        target,
+                    };
+                    if self.read_text(&mut text, lead) {
+                        let normalized = self.normalize_text(&text.buf)?;
+                        set_text(commands, target, normalized);
+                    } else {
+                        *pending = Some(text);
+                    }
+                    continue;
+                }
+                b'q' => {
+                    if addr2.is_some() {
+                        return Err(self.error("command only uses one address"));
+                    }
+                    // GNU: `q N` sets the exit status.
+                    let code = match self.in_nonblank() {
+                        Some(digit) if digit.is_ascii_digit() => self.in_integer(Some(digit)) as u8,
+                        other => {
+                            if other.is_some() {
+                                self.pos -= 1;
+                            }
+                            0
+                        }
+                    };
+                    self.read_end_of_cmd()?;
+                    CmdKind::Quit(code)
+                }
+                b'p' => {
+                    self.read_end_of_cmd()?;
+                    CmdKind::Print
+                }
+                b'd' => {
+                    self.read_end_of_cmd()?;
+                    CmdKind::Delete
+                }
+                b'z' => {
+                    self.read_end_of_cmd()?;
+                    CmdKind::Clear
+                }
+                other => {
+                    let mut message = b"unknown command: `".to_vec();
+                    message.push(other);
+                    message.push(b'\'');
+                    return Err(format!(
+                        "{}: {}",
+                        self.location(),
+                        String::from_utf8_lossy(&message)
+                    ));
+                }
+            };
+            commands.push(Command {
+                addr1,
+                addr2,
+                negated,
+                kind,
+            });
+        }
+        Ok(quiet)
     }
-    .map_err(|e| format!("sed: -e expression #{expr_no}: {e}"))?;
-    compile_bre_flags(&translated, false, expr_no)
+
+    /// `sed: -e expression #N` or `sed: file NAME line L` without the
+    /// character position, for regex compiler errors.
+    fn prefix(&self) -> String {
+        match self.origin {
+            Origin::Expression(number) => format!("sed: -e expression #{number}"),
+            Origin::File(name) => format!("sed: file {name}"),
+        }
+    }
+
+    fn compile_regex(&self, pattern: &[u8], case_insensitive: bool) -> Result<Regex, String> {
+        let source = String::from_utf8_lossy(pattern).into_owned();
+        let translated = if self.extended {
+            bre::to_regex_ere_fancy(&source)
+        } else {
+            bre::to_regex_fancy(&source)
+        }
+        .map_err(|e| format!("{}: {e}", self.prefix()))?;
+        self.compile_regex_translated(&translated, case_insensitive)
+    }
+
+    fn compile_regex_translated(
+        &self,
+        translated: &str,
+        case_insensitive: bool,
+    ) -> Result<Regex, String> {
+        let source = if case_insensitive {
+            format!("(?i){translated}")
+        } else {
+            translated.to_string()
+        };
+        Regex::new(&source).map_err(|e| format!("{}: invalid BRE: {e}", self.prefix()))
+    }
 }
 
-/// Parse one script expression (a single -e argument or the first positional
-/// argument) into a command list. Multiple commands may be separated by `;`.
-fn parse_expression(src: &str, expr_no: usize, extended: bool) -> Result<Vec<Command>, String> {
-    let mut p = ExprParser::new(src, expr_no, extended);
-    let mut commands = Vec::new();
-    loop {
-        p.skip_blanks_and_semicolons();
-        if p.pos >= p.src.len() {
+/// GNU `convert_number`: the `\d`, `\o` or `\x` value that starts at the
+/// letter `raw[at]`. Up to three digits are read (two for `\x`) and a
+/// missing number yields the letter itself. Returns the byte and the
+/// position after the escape.
+fn convert_number(raw: &[u8], at: usize, base: u32) -> (u8, usize) {
+    let mut value = 0u32;
+    let mut max = 1u32;
+    let mut pos = at + 1;
+    while pos < raw.len() && max <= 255 {
+        let digit = match raw[pos] {
+            byte @ b'0'..=b'9' => u32::from(byte - b'0'),
+            byte @ b'a'..=b'f' => u32::from(byte - b'a' + 10),
+            _ => break,
+        };
+        if digit >= base {
             break;
         }
-        let addr_start = p.pos;
-        let addr1 = p.parse_address()?;
-        p.skip_blanks();
-        let addr2 = if p.peek() == Some(b',') {
-            p.pos += 1;
-            p.skip_blanks();
-            match p.parse_address()? {
-                Some(addr) => Some(addr),
-                None => return Err(p.error(addr_start, "unexpected `,'")),
-            }
-        } else {
-            None
-        };
-        p.skip_blanks();
-        // GNU `!` negates the address match for the following command.
-        let negated = if p.peek() == Some(b'!') {
-            p.pos += 1;
-            p.skip_blanks();
-            true
-        } else {
-            false
-        };
-        let cmd_pos = p.pos;
-        let Some(cmd) = p.peek() else {
-            return Err(p.error(cmd_pos, "expected a command"));
-        };
-        p.pos += 1;
-        let kind = match cmd {
-            b's' => p.parse_substitute()?,
-            b'y' => p.parse_translit()?,
-            b'z' => {
-                // GNU: characters after `z` are rejected outright.
-                p.skip_blanks();
-                if p.peek().is_some() && p.peek() != Some(b';') {
-                    return Err(p.error(p.pos, "extra characters after command"));
-                }
-                CmdKind::Clear
-            }
-            b'p' => CmdKind::Print,
-            b'd' => CmdKind::Delete,
-            b'q' => CmdKind::Quit,
-            b'a' | b'i' | b'c' => {
-                // GNU inline text form: `a TEXT`, `i TEXT`, `c TEXT`. The
-                // text runs to the end of this -e expression, including any
-                // `;` characters (which are literal text, not separators).
-                // Leading whitespace is stripped GNU-style.
-                p.skip_blanks();
-                let text_start = p.pos;
-                p.pos = p.src.len();
-                let text = p.src[text_start..p.pos].to_vec();
-                match cmd {
-                    b'a' => CmdKind::Append(text),
-                    b'i' => CmdKind::Insert(text),
-                    _ => CmdKind::Change(text),
-                }
-            }
-            other => {
-                return Err(p.error(cmd_pos, &format!("unknown command: `{}'", other as char)));
-            }
-        };
-        commands.push(Command {
-            addr1,
-            addr2,
-            negated,
-            kind,
-        });
+        value = value * base + digit;
+        pos += 1;
+        max *= base;
     }
-    Ok(commands)
+    if pos == at + 1 {
+        (raw[at], pos)
+    } else {
+        (value as u8, pos)
+    }
 }
 
-/// Decodes the escape sequences `y///` accepts in its sets: a double
-/// backslash stays a backslash, the `n`/`t`/`r` escapes map to their
-/// control bytes, the escaped delimiter yields the literal delimiter, and
-/// any other escaped byte stands for itself (GNU sed).
-fn decode_translit_escapes(raw: &[u8], delimiter: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'\\' && i + 1 < raw.len() {
-            i += 1;
-            match raw[i] {
-                b'n' => out.push(b'\n'),
-                b't' => out.push(b'\t'),
-                b'r' => out.push(b'\r'),
-                d if d == delimiter => out.push(d),
-                other => out.push(other),
+/// Store the text of the a/i/c command at `target`.
+fn set_text(commands: &mut [Command], target: usize, text: Vec<u8>) {
+    match &mut commands[target].kind {
+        CmdKind::Append(current) | CmdKind::Insert(current) | CmdKind::Change(current) => {
+            *current = text;
+        }
+        _ => {}
+    }
+}
+
+/// Compile every script source (in command-line order) into one command
+/// list. Returns the commands and whether quiet mode was requested
+/// (`-n` or a leading `#n`), or the exit status for an unreadable `-f` file.
+fn compile_scripts(
+    scripts: &[ScriptArg],
+    extended: bool,
+    quiet: bool,
+) -> Result<(Vec<Command>, bool), ExitCode> {
+    let mut commands: Vec<Command> = Vec::new();
+    let mut pending: Option<PendingText> = None;
+    let mut quiet = quiet;
+    let mut expression_number = 0usize;
+
+    for (index, script) in scripts.iter().enumerate() {
+        let (text, origin) = match script {
+            ScriptArg::Expression(expression) => {
+                expression_number += 1;
+                (expression.clone(), Origin::Expression(expression_number))
             }
-            i += 1;
-        } else {
-            out.push(raw[i]);
-            i += 1;
+            ScriptArg::File(name) => match read_script_file(name) {
+                Ok(text) => (text, Origin::File(name.clone())),
+                Err(message) => {
+                    eprintln!("{message}");
+                    return Err(ExitCode::from(EXIT_SCRIPT_UNREADABLE));
+                }
+            },
+        };
+        let mut parser = ExprParser::new(&text, &origin, extended);
+        match parser.compile_program(&mut commands, &mut pending, index == 0) {
+            Ok(requested) => quiet |= requested,
+            Err(message) => {
+                eprintln!("{message}");
+                return Err(ExitCode::FAILURE);
+            }
         }
     }
-    out
+    // The last command may be an a/i/c whose text never closed; GNU keeps
+    // what was collected, without normalizing it.
+    if let Some(text) = pending {
+        set_text(&mut commands, text.target, text.buf);
+    }
+    Ok((commands, quiet))
+}
+
+/// Read a `-f` script file. Like GNU sed on Windows (text mode), CRLF line
+/// endings become LF. `-` reads the script from stdin.
+fn read_script_file(name: &str) -> Result<String, String> {
+    let bytes = if name == "-" {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("sed: can't read {name}: {}", io_message(&e)))?;
+        bytes
+    } else {
+        fs::read(name).map_err(|e| {
+            format!(
+                "sed: couldn't open file {name}: {}",
+                open_message(Path::new(name), &e)
+            )
+        })?
+    };
+    let mut text = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+        }
+        text.push(bytes[index]);
+        index += 1;
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// GNU-style single-line io error: the OS message without Rust's
+/// "(os error N)" suffix.
+fn io_message(error: &std::io::Error) -> String {
+    // Windows rejects a name no file can have (NUL, control characters, a
+    // stray `:`) or one beyond its length limit; GNU reports ENOENT and
+    // ENAMETOOLONG for the same names.
+    if error.raw_os_error() == Some(206) {
+        return "File name too long".to_string();
+    }
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename => {
+            "No such file or directory".to_string()
+        }
+        std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+        _ => error.to_string(),
+    }
+}
+
+/// GNU reports ENAMETOOLONG for a path component beyond the file system's
+/// 255-character limit.
+fn name_too_long(name: &str) -> bool {
+    name.split(['/', '\\'])
+        .any(|component| component.encode_utf16().count() > 255)
+}
+
+/// The message for a file that could not be opened: GNU reports
+/// ENAMETOOLONG for a path component beyond the file system's
+/// 255-character limit, where Windows itself answers ENOENT.
+fn open_message(name: &Path, error: &std::io::Error) -> String {
+    if name_too_long(&name.to_string_lossy()) {
+        "File name too long".to_string()
+    } else {
+        io_message(error)
+    }
+}
+
+/// `sed: can't read NAME: MESSAGE` for an input file that could not be
+/// opened.
+fn read_error(file: &Path, error: &std::io::Error) -> String {
+    format!(
+        "sed: can't read {}: {}",
+        file.display(),
+        open_message(file, error)
+    )
+}
+
+/// GNU `strverscmp` on dotted versions, reduced to the numeric case: digit
+/// runs compare by value, a leading zero makes them fractional, and other
+/// characters compare as bytes.
+fn version_is_newer(candidate: &str, reference: &str) -> bool {
+    let mut left = candidate.as_bytes();
+    let mut right = reference.as_bytes();
+    loop {
+        let Some((&l, l_rest)) = left.split_first() else {
+            return false;
+        };
+        let Some((&r, r_rest)) = right.split_first() else {
+            return true;
+        };
+        if l.is_ascii_digit() && r.is_ascii_digit() {
+            let (l_num, l_rest) = split_digits(l_rest, l);
+            let (r_num, r_rest) = split_digits(r_rest, r);
+            left = l_rest;
+            right = r_rest;
+            if l_num != r_num {
+                return version_digits_greater(&l_num, &r_num);
+            }
+        } else if l != r {
+            return l > r;
+        } else {
+            left = l_rest;
+            right = r_rest;
+        }
+    }
+}
+
+/// The digit run starting at `first`, as a string.
+fn split_digits(mut rest: &[u8], first: u8) -> (Vec<u8>, &[u8]) {
+    let mut digits = vec![first];
+    while let Some((&byte, tail)) = rest.split_first() {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        digits.push(byte);
+        rest = tail;
+    }
+    (digits, rest)
+}
+
+/// Compare two digit runs the strverscmp way: integers by value (length,
+/// then digits), fractions (a leading zero) digit by digit.
+fn version_digits_greater(left: &[u8], right: &[u8]) -> bool {
+    let fractional = |digits: &[u8]| digits.first() == Some(&b'0');
+    if fractional(left) || fractional(right) {
+        for (&l, &r) in left.iter().zip(right.iter()) {
+            if l != r {
+                return l > r;
+            }
+        }
+        return left.len() > right.len();
+    }
+    if left.len() != right.len() {
+        return left.len() > right.len();
+    }
+    left > right
 }
 
 // ---------- substitution ----------
 
-/// Apply one `s` command: replace the first `nth`-th or every match, expand
+/// Apply one `s` command: replace the `nth`-th match (or it and every later
+/// match with `g`), expand
 /// `&` and `\1`-`\9` in the replacement, and report whether anything
 /// changed (for the `p` flag).
 fn apply_substitute(
@@ -499,7 +1055,9 @@ fn apply_substitute(
     while let Some(Ok(captures)) = matches.next() {
         count += 1;
         let whole = captures.get(0).unwrap();
-        if !global && count != nth {
+        // A number selects the Nth match; with `g` GNU replaces it and
+        // every later match.
+        if count < nth || (!global && count > nth) {
             continue;
         }
         out.extend_from_slice(&pattern_space[last_end..whole.start()]);
@@ -572,287 +1130,266 @@ fn expand_replacement(
     }
 }
 
-/// Split input into lines the way `read_until(b'\n')` would: the trailing
-/// newline is dropped (any `\r` stays part of the line so CRLF survives),
-/// and a final chunk without a newline is still a line.
-fn split_lines(data: &[u8]) -> Vec<&[u8]> {
+// ---------- execution ----------
+
+/// GNU's output model: a line written without its newline leaves a
+/// "missing newline" pending. It is written before the next output (a/i/c
+/// text, the first line of the next file) but not at the end of the output,
+/// so an input that lacks a final newline still lacks one.
+struct LineWriter<W: Write> {
+    inner: W,
+    missing_newline: bool,
+}
+
+impl<W: Write> LineWriter<W> {
+    /// `output_line`: write `text`, then `\n` when `terminated`.
+    fn write_line(&mut self, text: &[u8], terminated: bool) -> io::Result<()> {
+        self.write_missing_newline()?;
+        self.inner.write_all(text)?;
+        if terminated {
+            self.inner.write_all(b"\n")?;
+        } else {
+            self.missing_newline = true;
+        }
+        Ok(())
+    }
+
+    /// `output_missing_newline`.
+    fn write_missing_newline(&mut self) -> io::Result<()> {
+        if self.missing_newline {
+            self.inner.write_all(b"\n")?;
+            self.missing_newline = false;
+        }
+        Ok(())
+    }
+
+    /// GNU `dump_append_queue`. An empty queue writes nothing: GNU only
+    /// calls it when an entry is queued, so a pending missing newline stays
+    /// pending.
+    fn write_appends(&mut self, texts: &[&[u8]]) -> io::Result<()> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+        self.write_missing_newline()?;
+        for text in texts {
+            self.inner.write_all(text)?;
+        }
+        Ok(())
+    }
+}
+
+/// Per-stream execution state: the line counter and, for every command, the
+/// range state plus the end line computed when a `+K`/`~M` range opened.
+struct Stream<'a> {
+    commands: &'a [Command],
+    quiet: bool,
+    range_state: Vec<RangeState>,
+    range_end: Vec<u64>,
+    line_num: u64,
+}
+
+impl<'a> Stream<'a> {
+    fn new(commands: &'a [Command], quiet: bool) -> Self {
+        Stream {
+            commands,
+            quiet,
+            range_state: vec![RangeState::Inactive; commands.len()],
+            range_end: vec![0; commands.len()],
+            line_num: 0,
+        }
+    }
+
+    /// Apply the script to one input stream. `lines` yields each line with a
+    /// flag telling whether it ended with a newline; `last_input` says no
+    /// later input follows this stream (so the last line is `$`). Returns
+    /// false when `q` ended the run; `exit_code` receives the status of `q N`.
+    fn run(
+        &mut self,
+        lines: impl IntoIterator<Item = (Vec<u8>, bool)>,
+        out: &mut LineWriter<impl Write>,
+        exit_code: &mut u8,
+        last_input: bool,
+    ) -> io::Result<bool> {
+        let mut lines = lines.into_iter().peekable();
+        while let Some((mut pattern_space, terminated)) = lines.next() {
+            self.line_num += 1;
+            let line = LineInfo {
+                number: self.line_num,
+                is_last: last_input && lines.peek().is_none(),
+            };
+            // GNU queues `a` text and writes it before the next line is
+            // read, even under `-n` or after `d`.
+            let mut appends: Vec<&[u8]> = Vec::new();
+            let mut deleted = false;
+            for (index, command) in self.commands.iter().enumerate() {
+                let selected = command.selected(
+                    &mut self.range_state[index],
+                    &mut self.range_end[index],
+                    &pattern_space,
+                    line,
+                );
+                if selected == command.negated {
+                    continue;
+                }
+                match &command.kind {
+                    CmdKind::Substitute {
+                        re,
+                        replacement,
+                        global,
+                        print,
+                        nth,
+                    } => {
+                        let (next, changed) =
+                            apply_substitute(&pattern_space, re, replacement, *global, *nth);
+                        pattern_space = next;
+                        if *print && changed {
+                            out.write_line(&pattern_space, terminated)?;
+                        }
+                    }
+                    CmdKind::Translit { from, to } => {
+                        pattern_space = pattern_space
+                            .iter()
+                            .map(|byte| match from.iter().position(|f| f == byte) {
+                                Some(i) => to[i],
+                                None => *byte,
+                            })
+                            .collect();
+                    }
+                    CmdKind::Print => out.write_line(&pattern_space, terminated)?,
+                    // GNU starts the next cycle at once; later commands on
+                    // this line are skipped.
+                    CmdKind::Delete => {
+                        deleted = true;
+                        break;
+                    }
+                    CmdKind::Append(text) => appends.push(text),
+                    // The text of `i` ends with its newline; GNU writes all
+                    // but that byte and then adds it back.
+                    CmdKind::Insert(text) => {
+                        if !text.is_empty() {
+                            out.write_missing_newline()?;
+                            out.inner.write_all(text)?;
+                        }
+                    }
+                    CmdKind::Change(text) => {
+                        // GNU writes the text unless the range is still
+                        // open (then the line that ends the range writes it
+                        // once), even under `-n`, and starts the next cycle.
+                        if self.range_state[index] != RangeState::Active && !text.is_empty() {
+                            out.write_missing_newline()?;
+                            out.inner.write_all(text)?;
+                        }
+                        deleted = true;
+                        break;
+                    }
+                    CmdKind::Clear => pattern_space.clear(),
+                    CmdKind::Quit(code) => {
+                        *exit_code = *code;
+                        if !self.quiet {
+                            out.write_line(&pattern_space, terminated)?;
+                        }
+                        // Unlike the cycle end, `q` dumps the queue even when
+                        // it is empty, which writes a pending missing newline.
+                        out.write_missing_newline()?;
+                        out.write_appends(&appends)?;
+                        return Ok(false);
+                    }
+                }
+            }
+            if !deleted && !self.quiet {
+                out.write_line(&pattern_space, terminated)?;
+            }
+            out.write_appends(&appends)?;
+        }
+        Ok(true)
+    }
+}
+
+/// Split input into lines with a flag telling whether each one ended with a
+/// newline; a final chunk without a newline is still a line (any `\r` stays
+/// part of the line so CRLF survives).
+fn lines_of(data: &[u8]) -> Vec<(Vec<u8>, bool)> {
     let mut lines = Vec::new();
     let mut start = 0;
-    for (i, byte) in data.iter().enumerate() {
+    for (index, byte) in data.iter().enumerate() {
         if *byte == b'\n' {
-            lines.push(&data[start..i]);
-            start = i + 1;
+            lines.push((data[start..index].to_vec(), true));
+            start = index + 1;
         }
     }
     if start < data.len() {
-        lines.push(&data[start..]);
+        lines.push((data[start..].to_vec(), false));
     }
     lines
 }
 
-// ---------- execution ----------
+/// `-i`: rewrite one file in place through a temp file + rename. Every file
+/// is its own stream (GNU implies `-s` with `-i`).
+fn edit_file(commands: &[Command], quiet: bool, file: &Path, suffix: &str) -> Result<(), String> {
+    let data = fs::read(file).map_err(|e| read_error(file, &e))?;
 
-/// Apply the command list to one whole input stream (a file or stdin).
-/// Output lines always end with `\n`, matching GNU sed; invalid UTF-8 is
-/// matched as raw bytes and echoed back unchanged.
-fn run_stream(
-    commands: &[Command],
-    data: &[u8],
-    quiet: bool,
-    out: &mut dyn Write,
-) -> io::Result<()> {
-    let lines = split_lines(data);
-    let total = lines.len() as u64;
-    // Open/closed state per command for two-address ranges, plus the line
-    // number where the range opened (needed to resolve `+K` addresses).
-    let mut range_open = vec![false; commands.len()];
-    let mut range_start_line = vec![0u64; commands.len()];
-
-    // GNU sed preserves a missing trailing newline on the input's final line.
-    let final_line_unterminated = !data.ends_with(b"\n");
-
-    for (index, raw) in lines.iter().enumerate() {
-        let line_num = index as u64 + 1;
-        let is_last = line_num == total;
-        let mut pattern_space = raw.to_vec();
-        let mut deleted = false;
-        let mut quit = false;
-        // GNU `a` text is emitted after the pattern space, even when `-n` is
-        // used or the line is deleted. Multiple `a` commands queue up in
-        // order. Single-line `c` text is held the same way so it prints
-        // unconditionally with `-n`, before the append queue. `c` on a
-        // multi-line range prints its text once on the range's last line
-        // through the pattern space (not through this queue).
-        let mut append_texts: Vec<Vec<u8>> = Vec::new();
-        let mut change_text: Option<Vec<u8>> = None;
-        let skip_final_newline = is_last && final_line_unterminated;
-
-        for (cmd_index, command) in commands.iter().enumerate() {
-            let mut selected = match (&command.addr1, &command.addr2) {
-                (None, _) => true,
-                (Some(addr1), None) => addr1.matches(&pattern_space, line_num, is_last),
-                (Some(addr1), Some(addr2)) => {
-                    if !range_open[cmd_index] {
-                        if addr1.matches(&pattern_space, line_num, is_last) {
-                            range_start_line[cmd_index] = line_num;
-                            // GNU: when addr2 is numeric and <= the start line,
-                            // the range is just this single line (no repeated
-                            // reopening). A step/regex/relative addr2 is always
-                            // checked against later lines instead.
-                            // GNU does NOT test addr2 against the line that
-                            // opened the range. The only exceptions are a
-                            // numeric addr2 at or before the start line and
-                            // `+0`, which close the range immediately.
-                            let closes_here = match addr2 {
-                                Address::Relative(k) => *k == 0,
-                                Address::Line(n) if *n <= line_num => true,
-                                _ => false,
-                            };
-                            range_open[cmd_index] = !closes_here;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        let closes_here = match addr2 {
-                            Address::Relative(k) => line_num == range_start_line[cmd_index] + *k,
-                            _ => addr2.matches(&pattern_space, line_num, is_last),
-                        };
-                        if closes_here {
-                            range_open[cmd_index] = false;
-                        }
-                        true
-                    }
-                }
-            };
-            if command.negated {
-                selected = !selected;
-            }
-            if !selected {
-                continue;
-            }
-            match &command.kind {
-                CmdKind::Substitute {
-                    re,
-                    replacement,
-                    global,
-                    print,
-                    nth,
-                } => {
-                    let (next, changed) =
-                        apply_substitute(&pattern_space, re, replacement, *global, *nth);
-                    pattern_space = next;
-                    if *print && changed {
-                        out.write_all(&pattern_space)?;
-                        if !skip_final_newline {
-                            out.write_all(b"\n")?;
-                        }
-                    }
-                }
-                CmdKind::Translit { from, to } => {
-                    pattern_space = pattern_space
-                        .iter()
-                        .map(|byte| match from.iter().position(|f| f == byte) {
-                            Some(i) => to[i],
-                            None => *byte,
-                        })
-                        .collect();
-                }
-                CmdKind::Print => {
-                    out.write_all(&pattern_space)?;
-                    if !skip_final_newline {
-                        out.write_all(b"\n")?;
-                    }
-                }
-                CmdKind::Delete => {
-                    deleted = true;
-                    break;
-                }
-                CmdKind::Append(text) => {
-                    append_texts.push(text.clone());
-                }
-                CmdKind::Insert(text) => {
-                    out.write_all(text)?;
-                    if !skip_final_newline {
-                        out.write_all(b"\n")?;
-                    }
-                }
-                CmdKind::Change(text) => {
-                    // GNU `c` prints its text unconditionally, even under `-n`.
-                    // It replaces the pattern line, so subsequent commands on
-                    // this line are skipped (the cycle restarts). On a range,
-                    // non-final lines are suppressed and the text is emitted
-                    // once on the line that ends the range.
-                    change_text = Some(text.clone());
-                    if command.addr2.is_some() && range_open[cmd_index] {
-                        // A later line in the range will emit the text.
-                        change_text = None;
-                    }
-                    deleted = true;
-                    break;
-                }
-                CmdKind::Clear => {
-                    pattern_space.clear();
-                }
-                CmdKind::Quit => {
-                    quit = true;
-                    break;
-                }
-            }
+    // Path::new("..").file_name() is None — report it instead of panicking.
+    let name = match file.file_name() {
+        Some(name) => name.to_os_string(),
+        None => {
+            return Err(format!(
+                "sed: cannot edit in place: {}: no file name component",
+                file.display()
+            ));
         }
+    };
 
-        if let Some(text) = change_text {
-            // Single-line `c` text is printed unconditionally, before any
-            // queued `a` text, and replaces the pattern line.
-            out.write_all(&text)?;
-            if !skip_final_newline {
-                out.write_all(b"\n")?;
-            }
-        } else if !deleted && !quiet {
-            out.write_all(&pattern_space)?;
-            if !skip_final_newline {
-                out.write_all(b"\n")?;
-            }
-        }
-        // GNU `a` text is unconditionally printed, even with `-n` or when the
-        // line was deleted. Multiple appends emit in command order.
-        for text in &append_texts {
-            out.write_all(text)?;
-            if !skip_final_newline {
-                out.write_all(b"\n")?;
-            }
-        }
-        if quit {
-            break;
-        }
+    if !suffix.is_empty() {
+        let mut backup_name = name.clone();
+        backup_name.push(suffix);
+        let backup = file.with_file_name(backup_name);
+        fs::copy(file, &backup)
+            .map_err(|e| format!("sed: can't create backup {}: {}", backup.display(), e))?;
     }
-    Ok(())
-}
 
-fn edit_file(
-    commands: &[Command],
-    quiet: bool,
-    file: &Path,
-    in_place: Option<&str>,
-) -> Result<(), String> {
-    let data = fs::read(file).map_err(|e| format!("sed: can't read {}: {}", file.display(), e))?;
-
-    if let Some(suffix) = in_place {
-        // Path::new("..").file_name() is None — report it instead of panicking.
-        let name = match file.file_name() {
-            Some(name) => name.to_os_string(),
-            None => {
-                return Err(format!(
-                    "sed: cannot edit in place: {}: no file name component",
-                    file.display()
-                ));
-            }
+    // Write the edited content to a temp file next to the target and
+    // rename it over the original, so a failed write never truncates it.
+    let temp = file.with_file_name(format!(
+        ".{}.sed-tmp-{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let mut exit_code = 0u8;
+    let written = (|| -> io::Result<()> {
+        let tmp = fs::File::create(&temp)?;
+        let mut out = LineWriter {
+            inner: BufWriter::new(tmp),
+            missing_newline: false,
         };
-
-        if !suffix.is_empty() {
-            let mut backup_name = name.clone();
-            backup_name.push(suffix);
-            let backup = file.with_file_name(backup_name);
-            fs::copy(file, &backup)
-                .map_err(|e| format!("sed: can't create backup {}: {}", backup.display(), e))?;
-        }
-
-        // Write the edited content to a temp file next to the target and
-        // rename it over the original, so a failed write never truncates it.
-        let temp = file.with_file_name(format!(
-            ".{}.sed-tmp-{}",
-            name.to_string_lossy(),
-            std::process::id()
-        ));
-        let written = (|| -> io::Result<()> {
-            let tmp = fs::File::create(&temp)?;
-            let mut out = BufWriter::new(tmp);
-            run_stream(commands, &data, quiet, &mut out)?;
-            out.flush()?;
-            drop(out);
-            fs::rename(&temp, file)?;
-            Ok(())
-        })();
-        if written.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        written.map_err(|e| format!("sed: {}: {}", file.display(), e))
-    } else {
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
-        run_stream(commands, &data, quiet, &mut out)
-            .and_then(|()| out.flush())
-            .map_err(|e| format!("sed: {}: write error: {}", file.display(), e))
+        let mut stream = Stream::new(commands, quiet);
+        stream.run(lines_of(&data), &mut out, &mut exit_code, true)?;
+        out.inner.flush()?;
+        drop(out);
+        fs::rename(&temp, file)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
     }
+    written.map_err(|e| format!("sed: {}: {}", file.display(), e))
 }
 
 fn main() -> ExitCode {
     let args = cli::parse_args();
 
-    // -e scripts take precedence; without any, the first positional argument
-    // is the script and the rest are the files (GNU `sed 's/a/b/' file`).
-    // -f script files contribute their contents as scripts
-    let mut all_expressions = args.expressions.clone();
-    for sf in &args.script_files {
-        match std::fs::read_to_string(sf) {
-            Ok(content) => all_expressions.push(content),
-            Err(e) => {
-                eprintln!("sed: can't read {}: {}", sf, e);
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    let (scripts, files): (Vec<String>, Vec<PathBuf>) = if all_expressions.is_empty() {
+    // -e/-f scripts in command-line order; without any, the first positional
+    // argument is the script and the rest are the files (GNU `sed 's/a/b/' file`).
+    let (scripts, files): (Vec<ScriptArg>, Vec<PathBuf>) = if args.scripts.is_empty() {
         match args.operands.split_first() {
             Some((script, rest)) => (
-                vec![script.clone()],
+                vec![ScriptArg::Expression(script.clone())],
                 rest.iter().map(PathBuf::from).collect(),
             ),
             None => (Vec::new(), Vec::new()),
         }
     } else {
         (
-            all_expressions.clone(),
+            args.scripts.clone(),
             args.operands.iter().map(PathBuf::from).collect(),
         )
     };
@@ -863,45 +1400,87 @@ fn main() -> ExitCode {
     }
 
     // Parse every script up front so nothing is processed on a bad command.
-    let mut commands: Vec<Command> = Vec::new();
-    for (index, script) in scripts.iter().enumerate() {
-        match parse_expression(script, index + 1, args.extended) {
-            Ok(mut parsed) => commands.append(&mut parsed),
-            Err(message) => {
+    let (commands, quiet) = match compile_scripts(&scripts, args.extended, args.quiet) {
+        Ok(compiled) => compiled,
+        Err(code) => return code,
+    };
+
+    let mut exit_code = 0u8;
+    let mut bad_input = false;
+    let stdout = io::stdout();
+    let mut out = LineWriter {
+        inner: BufWriter::new(stdout.lock()),
+        missing_newline: false,
+    };
+
+    if let Some(suffix) = args.in_place.as_deref() {
+        for file in &files {
+            if let Err(message) = edit_file(&commands, quiet, file, suffix) {
                 eprintln!("{message}");
-                return ExitCode::FAILURE;
+                bad_input = true;
             }
         }
-    }
-
-    let in_place = args.in_place.as_deref();
-    let mut failed = false;
-
-    if files.is_empty() {
+    } else if files.is_empty() {
         let mut data = Vec::new();
         if let Err(e) = io::stdin().read_to_end(&mut data) {
             eprintln!("sed: read error on stdin: {e}");
             return ExitCode::FAILURE;
         }
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
-        if let Err(e) = run_stream(&commands, &data, args.quiet, &mut out) {
+        if let Err(e) =
+            Stream::new(&commands, quiet).run(lines_of(&data), &mut out, &mut exit_code, true)
+        {
             eprintln!("sed: write error on stdout: {e}");
-            failed = true;
+            bad_input = true;
         }
-        let _ = out.flush();
     } else {
-        for file in &files {
-            if let Err(message) = edit_file(&commands, args.quiet, file, in_place) {
-                eprintln!("{message}");
-                failed = true;
+        // With `-s` every file is its own stream (line numbers and ranges
+        // restart); otherwise all files form one continuous stream and `$`
+        // is the last line of the last file that has data.
+        let mut keep_going = true;
+        let mut stream = Stream::new(&commands, quiet);
+        for (index, file) in files.iter().enumerate() {
+            if !keep_going {
+                break;
+            }
+            let data = match fs::read(file) {
+                Ok(data) => data,
+                Err(e) => {
+                    eprintln!("{}", read_error(file, &e));
+                    bad_input = true;
+                    continue;
+                }
+            };
+            // `$` is the last line of every file with `-s`, otherwise of the
+            // last file that has data.
+            let last_input = args.separate
+                || files[index + 1..].iter().all(|later| {
+                    fs::metadata(later)
+                        .map(|meta| meta.len() == 0)
+                        .unwrap_or(true)
+                });
+            let result = stream.run(lines_of(&data), &mut out, &mut exit_code, last_input);
+            match result {
+                Ok(true) => {}
+                Ok(false) => keep_going = false,
+                Err(e) => {
+                    eprintln!("sed: write error on stdout: {e}");
+                    bad_input = true;
+                    keep_going = false;
+                }
+            }
+            if args.separate {
+                stream = Stream::new(&commands, quiet);
             }
         }
     }
+    if let Err(e) = out.inner.flush() {
+        eprintln!("sed: write error on stdout: {e}");
+        bad_input = true;
+    }
 
-    if failed {
-        ExitCode::FAILURE
+    if bad_input {
+        ExitCode::from(EXIT_BAD_INPUT)
     } else {
-        ExitCode::SUCCESS
+        ExitCode::from(exit_code)
     }
 }
