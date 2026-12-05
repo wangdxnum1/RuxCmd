@@ -6,6 +6,12 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Distinguishes fixtures within one test process. Tests run in parallel, so
+/// every fixture needs its own file: a shared path lets one test truncate it
+/// while another test's `join` is reading (observed as empty output in CI).
+static FIXTURE_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn run(args: &[&str]) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_join"))
@@ -25,7 +31,11 @@ fn run(args: &[&str]) -> std::process::Output {
 }
 
 fn fixture(tag: &str, contents: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("ruxcmd-join-{}-{}.txt", tag, std::process::id()));
+    let seq = FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "ruxcmd-join-{tag}-{}-{seq}.txt",
+        std::process::id()
+    ));
     std::fs::write(&path, contents).expect("failed to write fixture");
     path
 }

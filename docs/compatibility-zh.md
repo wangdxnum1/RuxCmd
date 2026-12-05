@@ -57,7 +57,7 @@
 | id | --group, --groups, --name, --user, --version | 冒烟 + 行为测试 | uid/gid/groups 取自进程令牌 SID 的 RID；-u/-g/-G/-n 遵循 GNU；组名与区域相关，无法解析时回退为 RID。 |
 | install | --directory, --mode, --verbose | 冒烟 + 行为测试 | 复制文件；`-d` 建目录，`-D` 建目标父目录。八进制权限的写位映射 Windows 只读属性，不等价于 Unix 所有者、组和执行位。替换已有文件条目，不改写其硬链接别名；源与目标同一文件时报错。不支持符号权限及其他 GNU install 选项。 |
 | iostat | 见 --help | 冒烟 + 行为测试（6） | 覆盖 CPU 报告头部与行、百分比范围、count 多帧；`-d/--device` 输出 sysstat 同列的设备报表（Device/tps/kB_read/s/kB_wrtn/s/kB_dscd/s/kB_read/kB_wrtn/kB_dscd），数据来自 IOCTL_DISK_PERFORMANCE 对每个 \\.\PhysicalDriveN 的采样（首帧为开机以来累计，后续帧为区间增量），Windows 无 discard 计数器，kB_dscd 列恒 0 为声明差异；-d 模式只打印设备报表。 |
-| join | --field1, --field2, --output, --separator, --version | 冒烟 + 行为测试 | 输出为键 + 双方剩余字段（按 GNU 排序合并，不产生重复行）；无 -t 时按连续空白切分（输出以空格连接）。支持 -a1/-a2/-v1/-v2 保留单侧未配对行、-o FIELDS 选择输出字段（字段 0 为连接键）；字段号/字段规格非法报错退出 1。 |
+| join | --field1, --field2, --nocheck-order, --output, --separator, --version | 冒烟 + 行为测试 | 输出为键 + 双方剩余字段（按 GNU 排序合并，不产生重复行）；无 -t 时按连续空白切分（输出以空格连接）。支持 -a1/-a2/-v1/-v2 保留单侧未配对行、-o FIELDS 选择输出字段（字段 0 为连接键）；字段号/字段规格非法报错退出 1。`--nocheck-order` 被接受：本实现不校验输入顺序，输出与默认一致。 |
 | kill | --list, --signal, --version | 冒烟 + 行为测试 | 完整 GNU 行为未验证。 |
 | link | （仅自动 help/version） | 冒烟 + 行为测试 | 创建一个文件硬链接，两个路径必须位于支持硬链接的同一卷；不创建符号链接或目录链接。 |
 | ln | --force, --symbolic, --verbose, --version | 冒烟 + 行为测试 | 链接目标按书写形式存储（无 \\?\ 前缀）；-v 打印创建结果。Windows 符号链接可能需要权限或开发者模式。 |
