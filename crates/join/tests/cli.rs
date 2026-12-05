@@ -24,7 +24,8 @@ fn zero_field_number_for_file1_is_rejected() {
         .assert()
         .failure()
         .code(1)
-        .stderr("join: invalid field number '0'\n")
+        // GNU quotes the value with ‘’ in a UTF-8 locale.
+        .stderr("join: invalid field number: \u{2018}0\u{2019}\n")
         .stderr(predicates::str::contains("panicked").not());
 }
 
@@ -37,7 +38,8 @@ fn zero_field_number_for_file2_is_rejected() {
         .assert()
         .failure()
         .code(1)
-        .stderr("join: invalid field number '0'\n")
+        // GNU quotes the value with ‘’ in a UTF-8 locale.
+        .stderr("join: invalid field number: \u{2018}0\u{2019}\n")
         .stderr(predicates::str::contains("panicked").not());
 }
 

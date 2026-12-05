@@ -207,7 +207,10 @@ fn invalid_field_specifier_and_field_number_are_rejected() {
         f2.to_string_lossy().as_ref(),
     ]);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(out.stderr, b"join: invalid field specifier: '0.1'\n");
+    assert_eq!(
+        out.stderr,
+        "join: invalid field specifier: \u{2018}0.1\u{2019}\n".as_bytes()
+    );
     for bad in ["3", "5"] {
         let flag = format!("-a{}", bad);
         let out = run(&[
@@ -218,7 +221,7 @@ fn invalid_field_specifier_and_field_number_are_rejected() {
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(
             out.stderr,
-            format!("join: invalid field number: '{}'\n", bad).into_bytes()
+            format!("join: invalid field number: \u{2018}{}\u{2019}\n", bad).into_bytes()
         );
     }
 }
