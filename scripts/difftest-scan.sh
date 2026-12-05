@@ -402,6 +402,22 @@ cmp_case "r45 join -a1"        join "$BIN/join.exe" -a1 "$D/f1.txt" "$D/f2.txt"
 cmp_case "r45 join -a2"        join "$BIN/join.exe" -a2 "$D/f1.txt" "$D/f2.txt"
 cmp_case "r45 join --nocheck-order" join "$BIN/join.exe" --nocheck-order "$D/f1.txt" "$D/f2.txt"
 
+# sort -b (re-verified against GNU coreutils 8.32 after v0.5.24 had dropped the
+# whole-line behavior): a global -b skips leading blanks on the default
+# whole-line key as well as on explicit keys, and never reaches the
+# last-resort whole-line comparison.
+printf '  b\na\n' > "$D/b1.txt"
+printf '  a\na\n' > "$D/b2.txt"
+printf 'a a\n  a z\n' > "$D/btie.txt"
+printf '\ta\n  b\n\t\tc\n' > "$D/btab.txt"
+printf '  B\na\n' > "$D/bfold.txt"
+cmp_case "sort -b tabs"                sort "$BIN/sort.exe" -b "$D/btab.txt"
+cmp_case "sort -br"                    sort "$BIN/sort.exe" -b -r "$D/s.txt"
+cmp_case "sort -bf"                    sort "$BIN/sort.exe" -b -f "$D/bfold.txt"
+cmp_case "sort -k1,1 -b raw tie-break" sort "$BIN/sort.exe" -k1,1 -b "$D/btie.txt"
+cmp_case "sort -c -b disorder"         sort "$BIN/sort.exe" -c -b "$D/b1.txt"
+cmp_case "sort -u -b"                  sort "$BIN/sort.exe" -u -b "$D/b2.txt"
+
 echo "=== pass=$pass fail=$fail ==="
 if [ "$fail" -gt 0 ]; then
   printf '%s\n' "${failed_cases[@]}"

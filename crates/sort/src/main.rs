@@ -486,11 +486,16 @@ fn is_blank(b: u8) -> bool {
 /// The comparison key for `line`: the whole line, or the substring spanning
 /// the selected fields and optional character offsets. Fields beyond the end
 /// of the line are empty, and an end field beyond the line extends the key to
-/// the end of the line. `-b` trims blanks at the start of the *key* (not the
-/// whole line), before character offsets are applied.
+/// the end of the line. `-b` trims blanks at the start of the key—explicit or
+/// default whole-line—before character offsets are applied. (GNU attaches a
+/// global `-b` to the default whole-line key when no `-k` is given.)
 fn extract_key(line: &[u8], key: Option<KeySpec>, separator: Option<char>, blanks: bool) -> &[u8] {
     let Some(spec) = key else {
-        return line;
+        return if blanks {
+            trim_leading_blanks(line)
+        } else {
+            line
+        };
     };
     if spec.empty_key {
         return b"";
@@ -620,8 +625,9 @@ fn compare_lines(
         // -s disables the last-resort whole-line comparison; Rust's stable
         // sort preserves input order for equal keys.
         if !args.stable {
-            // GNU's -b applies only to explicit key extraction; the
-            // last-resort whole-line comparison always uses raw bytes.
+            // GNU's last-resort whole-line comparison always uses raw
+            // bytes: a global -b (or -f) changes the sort keys, never this
+            // tie-break.
             return a.cmp(b);
         }
     }

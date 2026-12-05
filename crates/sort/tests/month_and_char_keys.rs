@@ -1,7 +1,9 @@
 //! RED→GREEN integration tests for `sort -M` (month sort), `-k F.C`
-//! (field-character key offsets), and GNU `-b` semantics (only affects
-//! explicit key extraction, never the default whole-line comparison).
-//! Expected values are taken from direct probes of /usr/bin/sort.
+//! (field-character key offsets), and GNU `-b` semantics (skips leading
+//! blanks for the default whole-line key and for explicit keys, but never for
+//! the last-resort whole-line comparison).
+//! Expected values are taken from direct probes of GNU coreutils 8.32
+//! (/usr/bin/sort).
 
 use assert_cmd::cargo::cargo_bin_cmd;
 
@@ -151,24 +153,71 @@ fn k_char_offset_with_u_uses_only_key_bytes() {
         .stdout("x,a\n");
 }
 
-// --- -b (GNU: only affects explicit keys) --------------------------------------
+// --- -b (GNU: whole-line key and explicit keys, never the tie-break) ------------
 
 #[test]
-fn b_alone_does_not_ignore_leading_blanks_on_whole_line() {
-    // Fixture from the scan: plain sort and `sort -b` agree byte-for-byte.
+fn b_alone_ignores_leading_blanks_on_whole_line() {
+    // Fixture from the scan: GNU `sort -b` orders "  lead" as "lead".
     let input = "  lead\ntrail   \nmiddle\n\nend\n";
-    let expected = "\n  lead\nend\nmiddle\ntrail   \n";
-    sort_args(&[], input).success().stdout(expected);
-    sort_args(&["-b"], input).success().stdout(expected);
+    sort_args(&["-b"], input)
+        .success()
+        .stdout("\nend\n  lead\nmiddle\ntrail   \n");
+    // Without -b the leading blank makes "  lead" sort first.
+    sort_args(&[], input)
+        .success()
+        .stdout("\n  lead\nend\nmiddle\ntrail   \n");
 }
 
 #[test]
-fn b_ignores_leading_blanks_only_for_explicit_keys() {
+fn b_ignores_leading_blanks_for_explicit_keys() {
+    // Field 1 includes its leading blanks; -b drops them (option order is
+    // irrelevant to GNU).
     sort_args(&["-k1", "-b"], "  b\na\n")
         .success()
         .stdout("a\n  b\n");
-    // Without -k the whole line keeps its leading blanks: "  b" < "a".
-    sort_args(&["-b"], "  b\na\n").success().stdout("  b\na\n");
+    sort_args(&["-b", "-k1"], "  b\na\n")
+        .success()
+        .stdout("a\n  b\n");
+}
+
+#[test]
+fn b_treats_tabs_as_blanks() {
+    sort_args(&["-b"], "\ta\n  b\n\t\tc\n")
+        .success()
+        .stdout("\ta\n  b\n\t\tc\n");
+}
+
+#[test]
+fn b_does_not_reach_the_last_resort_comparison() {
+    // The keys tie on field 1; GNU then compares the raw whole lines, where
+    // the leading blank sorts first, wherever -b was given.
+    let input = "a a\n  a z\n";
+    for args in [&["-k1,1", "-b"][..], &["-b", "-k1,1"][..], &["-k1,1b"][..]] {
+        sort_args(args, input).success().stdout("  a z\na a\n");
+    }
+}
+
+#[test]
+fn b_with_c_reports_disorder() {
+    // Under -b "a" precedes "  b", so the input is out of order (exit 1);
+    // without -b the byte order is already ascending (exit 0).
+    cargo_bin_cmd!("sort")
+        .args(["-c", "-b"])
+        .write_stdin("  b\na\n")
+        .assert()
+        .failure();
+    cargo_bin_cmd!("sort")
+        .args(["-c"])
+        .write_stdin("  b\na\n")
+        .assert()
+        .success();
+}
+
+#[test]
+fn b_with_u_dedups_lines_equal_after_blanks() {
+    sort_args(&["-u", "-b"], "  a\na\n")
+        .success()
+        .stdout("  a\n");
 }
 
 #[test]

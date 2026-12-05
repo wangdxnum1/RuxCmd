@@ -292,10 +292,9 @@ fn dash_operand_reads_stdin() {
 
 // --- -b (ignore leading blanks) ----------------------------------------------
 
-/// GNU -b ignores leading blanks only for explicit `-k` keys, never for the
-/// default whole-line comparison: `/usr/bin/sort -b` on "  b\na\n" prints
-/// "  b\na\n" (same as plain sort). See month_and_char_keys.rs for the
-/// companion test that -k1 -b does ignore them.
+/// -b ignores leading blanks: "  b" sorts after "a" as if the blanks were
+/// absent (GNU coreutils 8.32 applies a global -b to the default whole-line
+/// key). See month_and_char_keys.rs for the explicit-key and tie-break cases.
 #[test]
 fn ignore_leading_blanks() {
     cargo_bin_cmd!("sort")
@@ -303,7 +302,7 @@ fn ignore_leading_blanks() {
         .write_stdin("  b\na\n")
         .assert()
         .success()
-        .stdout("  b\na\n");
+        .stdout("a\n  b\n");
 }
 
 // --- -s (stable sort) --------------------------------------------------------
