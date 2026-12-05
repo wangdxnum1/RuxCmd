@@ -65,52 +65,29 @@ fn m_with_u_dedups_by_month_number() {
         .stdout("Jan a\nFeb x\n");
 }
 
-// --- last-specified comparison mode (-M vs -n/-g/-h) -------------------------
+// --- -M with -n/-g/-h: GNU rejects the combination ---------------------------
 
 const MODE_FIXTURE: &str = "Jan\nMar\nFeb\n10\n";
 
 #[test]
-fn last_mode_flag_wins_m_then_n() {
-    // GNU: `-M -n` uses numeric order; non-numeric months compare as 0 and
-    // tie-break by whole line (Feb < Jan < Mar), then 10 follows.
-    sort_args(&["-M", "-n"], MODE_FIXTURE)
-        .success()
-        .stdout("Feb\nJan\nMar\n10\n");
-}
-
-#[test]
-fn last_mode_flag_wins_n_then_m() {
-    // GNU: `-n -M` uses month order; "10" is an unknown month (0) and sorts
-    // before Jan.
-    sort_args(&["-n", "-M"], MODE_FIXTURE)
-        .success()
-        .stdout("10\nJan\nFeb\nMar\n");
-}
-
-#[test]
-fn last_mode_flag_wins_with_u() {
-    // With -M -n the key mode is numeric, so all months are 0 and `-u`
-    // collapses them to the first (Jan); 10 survives as a distinct key.
-    sort_args(&["-M", "-n", "-u"], "Jan\nJan\nMar\n")
-        .success()
-        .stdout("Jan\n");
-    // Probing the full fixture confirms the mode affects dedup: Feb/Jan/Mar
-    // collapse to one line, but 10 remains.
-    sort_args(&["-M", "-n", "-u"], MODE_FIXTURE)
-        .success()
-        .stdout("Jan\n10\n");
-}
-
-#[test]
-fn last_mode_flag_wins_with_key() {
-    // The selected field (field 2) decides: with -M last, 10 sorts first;
-    // with -n last, all month names are 0 and the input order is preserved.
-    sort_args(&["-M", "-n", "-k2"], "x Jan\ny Feb\nz 10\n")
-        .success()
-        .stdout("x Jan\ny Feb\nz 10\n");
-    sort_args(&["-n", "-M", "-k2"], "x Jan\ny Feb\nz 10\n")
-        .success()
-        .stdout("z 10\nx Jan\ny Feb\n");
+fn month_conflicts_with_other_numeric_families() {
+    // GNU 8.32: there is no "last mode wins"; two global comparison modes
+    // are a usage error and the message names them in the order
+    // -g, -h, -M, -n.
+    for (args, message) in [
+        (&["-M", "-n"][..], "sort: options '-Mn' are incompatible\n"),
+        (&["-n", "-M"][..], "sort: options '-Mn' are incompatible\n"),
+        (&["-g", "-M"][..], "sort: options '-gM' are incompatible\n"),
+        (&["-M", "-g"][..], "sort: options '-gM' are incompatible\n"),
+        (&["-h", "-M"][..], "sort: options '-hM' are incompatible\n"),
+        (&["-Mn"][..], "sort: options '-Mn' are incompatible\n"),
+    ] {
+        sort_args(args, MODE_FIXTURE)
+            .failure()
+            .code(2)
+            .stdout("")
+            .stderr(message);
+    }
 }
 
 // --- -k F.C field-character offsets -------------------------------------------

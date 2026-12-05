@@ -353,12 +353,24 @@ fn g_uses_full_numeric_value() {
         .stdout("-3\n2\n5\n10\n1e2\n");
 }
 
-/// Without a leading number GNU -g treats the key as 0.
+/// Without a number GNU -g treats the key as NaN, which sorts before every
+/// number; two such keys tie and fall back to the whole-line comparison.
 #[test]
-fn g_zero_for_non_numbers() {
+fn g_non_numbers_are_nan_and_sort_first() {
     sort_args(&["-g"], "abc\n5\nzz\n")
         .success()
         .stdout("abc\nzz\n5\n");
+    sort_args(&["-g"], "5\nabc\n-3\n")
+        .success()
+        .stdout("abc\n-3\n5\n");
+    // NaN equals NaN for -u.
+    sort_args(&["-g", "-u"], "abc\nzz\n5\n")
+        .success()
+        .stdout("abc\n5\n");
+    // The longest numeric prefix counts, as with strtod.
+    sort_args(&["-g"], "1abc\n0.9\n 2\n1e\n")
+        .success()
+        .stdout("0.9\n1abc\n1e\n 2\n");
 }
 
 /// -g conflicts with -n/-h like GNU ("options '-gn' are incompatible").

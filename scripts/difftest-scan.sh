@@ -418,6 +418,64 @@ cmp_case "sort -k1,1 -b raw tie-break" sort "$BIN/sort.exe" -k1,1 -b "$D/btie.tx
 cmp_case "sort -c -b disorder"         sort "$BIN/sort.exe" -c -b "$D/b1.txt"
 cmp_case "sort -u -b"                  sort "$BIN/sort.exe" -u -b "$D/b2.txt"
 
+# GNU re-verification (2026-12-05): sed 4.9 script parsing, join 8.32 option
+# handling and input order check, sort -g/-M. The expected output of every
+# case below was taken from the genuine GNU binaries first.
+cat > "$D/sed-block.sed" <<'EOF'
+2a\
+appended
+# comment
+s/o/0/g
+EOF
+cat > "$D/sed-quiet.sed" <<'EOF'
+#n
+2,3p
+EOF
+cat > "$D/sed-bad.sed" <<'EOF'
+# fine
+k
+EOF
+cmp_case "sed -f text block and comment" sed "$BIN/sed.exe" -f "$D/sed-block.sed" "$D/m.txt"
+cmp_case "sed -n -f text block"          sed "$BIN/sed.exe" -n -f "$D/sed-block.sed" "$D/m.txt"
+cmp_case "sed -f #n quiets"              sed "$BIN/sed.exe" -f "$D/sed-quiet.sed" "$D/m.txt"
+cmp_case "sed -e -e order"               sed "$BIN/sed.exe" -e 's/o/0/' -e 's/0/o/' "$D/m.txt"
+cmp_case "sed 0,/re/"                    sed "$BIN/sed.exe" '0,/tw/s/e/E/' "$D/m.txt"
+cmp_case "sed 1~0"                       sed "$BIN/sed.exe" '1~0p' "$D/m.txt"
+cmp_case "sed \$d over two files"        sed "$BIN/sed.exe" '$d' "$D/f1.txt" "$D/f2.txt"
+cmp_case "sed -s \$d per file"           sed "$BIN/sed.exe" -s '$d' "$D/f1.txt" "$D/f2.txt"
+cmp_case "sed junk after command"        sed "$BIN/sed.exe" 'pd' "$D/m.txt"
+cmp_case "sed text command without text" sed "$BIN/sed.exe" 'a' "$D/m.txt"
+cmp_case "sed comment with address"      sed "$BIN/sed.exe" '1#x' "$D/m.txt"
+cmp_case "sed s flag repeated"           sed "$BIN/sed.exe" 's/o/0/pp' "$D/m.txt"
+cmp_case "sed s number 0"                sed "$BIN/sed.exe" 's/o/0/0' "$D/m.txt"
+cmp_case "sed -f error names the file"   sed "$BIN/sed.exe" -f "$D/sed-bad.sed" "$D/m.txt"
+cmp_case "sed v"                         sed "$BIN/sed.exe" 'v' "$D/m.txt"
+cmp_case "sed v newer"                   sed "$BIN/sed.exe" 'v 5.0' "$D/m.txt"
+cmp_case "sed unreadable input"          sed "$BIN/sed.exe" 'p' "$D/nope.txt" "$D/m.txt"
+
+printf 'b 1\nc 2\na 3\n' > "$D/u1.txt"
+printf 'a x\nb y\n' > "$D/u2.txt"
+cmp_case "join -v 1"                     join "$BIN/join.exe" -v 1 "$D/j1.txt" "$D/j2.txt"
+cmp_case "join -a1 -a2"                  join "$BIN/join.exe" -a1 -a2 "$D/j1.txt" "$D/j2.txt"
+cmp_case "join -o auto"                  join "$BIN/join.exe" -o auto "$D/j1.txt" "$D/j2.txt"
+cmp_case "join -a1 -a2 -o -e"            join "$BIN/join.exe" -a1 -a2 -o 0,1.2,2.2 -e X "$D/j1.txt" "$D/j2.txt"
+cmp_case "join -t, -j 2"                 join "$BIN/join.exe" -t, -j 2 "$D/jt1.txt" "$D/jt2.txt"
+cmp_case "join unsorted -a1"             join "$BIN/join.exe" -a1 "$D/u1.txt" "$D/u2.txt"
+cmp_case "join unsorted --check-order"   join "$BIN/join.exe" --check-order "$D/u1.txt" "$D/u2.txt"
+cmp_case "join unsorted --nocheck-order" join "$BIN/join.exe" --nocheck-order -a1 "$D/u1.txt" "$D/u2.txt"
+cmp_case "join -a 3"                     join "$BIN/join.exe" -a 3 "$D/j1.txt" "$D/j2.txt"
+cmp_case "join -o 3.1"                   join "$BIN/join.exe" -o 3.1 "$D/j1.txt" "$D/j2.txt"
+cmp_case "join -t ,,"                    join "$BIN/join.exe" -t ,, "$D/j1.txt" "$D/j2.txt"
+cmp_case "join one operand"              join "$BIN/join.exe" "$D/j1.txt"
+cmp_case "join missing file"             join "$BIN/join.exe" "$D/j1.txt" "$D/nope.txt"
+
+printf '5\nabc\n-3\n' > "$D/gnan.txt"
+printf '1abc\n0.9\n 2\n1e\n' > "$D/gprefix.txt"
+cmp_case "sort -g non-numbers first"     sort "$BIN/sort.exe" -g "$D/gnan.txt"
+cmp_case "sort -g numeric prefix"        sort "$BIN/sort.exe" -g "$D/gprefix.txt"
+cmp_case "sort -M -n"                    sort "$BIN/sort.exe" -M -n "$D/n.txt"
+cmp_case "sort -g -M"                    sort "$BIN/sort.exe" -g -M "$D/n.txt"
+
 echo "=== pass=$pass fail=$fail ==="
 if [ "$fail" -gt 0 ]; then
   printf '%s\n' "${failed_cases[@]}"

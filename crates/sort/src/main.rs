@@ -11,7 +11,7 @@ fn main() {
     let record_separator = if args.zero_terminated { 0 } else { b'\n' };
 
     check_numeric_exclusivity(&args);
-    let mode = detect_last_mode();
+    let mode = sort_mode(&args);
     let separator = parse_separator(&args);
     let key = args.key.as_deref().map(parse_key_spec);
 
@@ -162,8 +162,8 @@ fn read_lines<R: BufRead>(
     true
 }
 
-/// Which comparison mode is active once GNU's "last mode flag wins" rule is
-/// applied. Clap only records presence, so argv order comes from `args_os()`.
+/// The comparison mode of the default (whole-line) key. GNU rejects more
+/// than one of -n/-g/-h/-M on the command line, so at most one is set.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SortMode {
     #[default]
@@ -174,80 +174,27 @@ enum SortMode {
     Month,
 }
 
-/// GNU lets the last of -n/-g/-h/-M on the command line decide the comparison
-/// mode (e.g. `sort -M -n` sorts numerically, not by month). Scan argv rather
-/// than the parsed flags, which lose their relative order.
-fn detect_last_mode() -> SortMode {
-    let mut mode = SortMode::Lexicographic;
-    let mut long_mode = false;
-    for arg in std::env::args_os() {
-        let text = arg.to_string_lossy();
-        if long_mode {
-            long_mode = false;
-            mode = match text.as_ref() {
-                "numeric-sort" => SortMode::Numeric,
-                "general-numeric-sort" => SortMode::General,
-                "human-numeric-sort" => SortMode::Human,
-                "month-sort" => SortMode::Month,
-                _ => mode,
-            };
-            continue;
-        }
-        if text == "--" {
-            break;
-        }
-        if let Some(value) = text.strip_prefix("--") {
-            match value {
-                "numeric-sort" => mode = SortMode::Numeric,
-                "general-numeric-sort" => mode = SortMode::General,
-                "human-numeric-sort" => mode = SortMode::Human,
-                "month-sort" => mode = SortMode::Month,
-                // GNU also accepts abbreviated long options such as --num.
-                _ if "numeric-sort".starts_with(value) && !value.is_empty() => {
-                    mode = SortMode::Numeric
-                }
-                _ if "general-numeric-sort".starts_with(value) && !value.is_empty() => {
-                    mode = SortMode::General
-                }
-                _ if "human-numeric-sort".starts_with(value) && !value.is_empty() => {
-                    mode = SortMode::Human
-                }
-                _ if "month-sort".starts_with(value) && !value.is_empty() => mode = SortMode::Month,
-                _ => {}
-            }
-            continue;
-        }
-        // Short options may be bundled (-rnM); the last mode letter in the
-        // bundle wins, but `-k` takes the next argument rather than letters.
-        if let Some(short) = text.strip_prefix('-') {
-            if short.is_empty() {
-                continue;
-            }
-            let mut chars = short.chars().peekable();
-            while let Some(c) = chars.next() {
-                mode = match c {
-                    'n' => SortMode::Numeric,
-                    'g' => SortMode::General,
-                    'h' => SortMode::Human,
-                    'M' => SortMode::Month,
-                    'k' | 't' | 'o' => {
-                        chars.next();
-                        mode
-                    }
-                    _ => mode,
-                };
-            }
-        }
+fn sort_mode(args: &cli::Args) -> SortMode {
+    if args.numeric {
+        SortMode::Numeric
+    } else if args.general_numeric {
+        SortMode::General
+    } else if args.human_numeric {
+        SortMode::Human
+    } else if args.month_sort {
+        SortMode::Month
+    } else {
+        SortMode::Lexicographic
     }
-    mode
 }
 
 /// GNU rejects combining the numeric comparison families; the message names
-/// the two conflicting options in a fixed order (-g, -h, -n).
+/// the two conflicting options in a fixed order (-g, -h, -M, -n).
 fn check_numeric_exclusivity(args: &cli::Args) {
-    let flags: [(&str, bool); 3] = [
+    let flags: [(&str, bool); 4] = [
         ("-g", args.general_numeric),
         ("-h", args.human_numeric),
+        ("-M", args.month_sort),
         ("-n", args.numeric),
     ];
     for i in 0..flags.len() {
@@ -554,8 +501,8 @@ fn compare_keys(
     let blanks = args.ignore_blanks || mods.blanks;
     let ka = extract_key(a, key, separator, blanks);
     let kb = extract_key(b, key, separator, blanks);
-    // Per-key modifiers are applied first; global mode flags override them
-    // only when no mode was selected globally (GNU: last global flag wins).
+    // The key's own modifiers and the global mode flag select the
+    // comparison; GNU allows only one global mode flag.
     let numeric = mode == SortMode::Numeric || mods.numeric;
     let general = mode == SortMode::General || mods.general;
     let human = mode == SortMode::Human || mods.human;
@@ -566,9 +513,7 @@ fn compare_keys(
             .partial_cmp(&leading_number(&String::from_utf8_lossy(kb)))
             .unwrap_or(Ordering::Equal)
     } else if general {
-        general_number(&String::from_utf8_lossy(ka))
-            .partial_cmp(&general_number(&String::from_utf8_lossy(kb)))
-            .unwrap_or(Ordering::Equal)
+        compare_general(&String::from_utf8_lossy(ka), &String::from_utf8_lossy(kb))
     } else if human {
         human_number(&String::from_utf8_lossy(ka))
             .partial_cmp(&human_number(&String::from_utf8_lossy(kb)))
@@ -602,11 +547,64 @@ fn month_number(key: &[u8]) -> u8 {
     0
 }
 
-/// Full floating-point value of `s` (leading blanks skip, scientific
-/// notation accepted); strings without a number are 0, like GNU -g.
-fn general_number(s: &str) -> f64 {
+/// GNU `-g` compares `strtod` values: leading blanks are skipped and the
+/// longest numeric prefix counts. Returns `None` for text without a number,
+/// which GNU treats as NaN.
+fn general_number(s: &str) -> Option<f64> {
     let text = s.trim_start_matches([' ', '\t', '\n']);
-    text.parse::<f64>().unwrap_or(0.0)
+    let bytes = text.as_bytes();
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let lower = text[end..].to_ascii_lowercase();
+    for word in ["infinity", "inf", "nan"] {
+        if lower.starts_with(word) {
+            return non_nan(text[..end + word.len()].parse().ok());
+        }
+    }
+    let mut digits = 0;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+        digits += 1;
+    }
+    if end < bytes.len() && bytes[end] == b'.' {
+        end += 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    // An exponent belongs to the number only when it has digits.
+    if end < bytes.len() && matches!(bytes[end], b'e' | b'E') {
+        let mut exponent = end + 1;
+        if exponent < bytes.len() && matches!(bytes[exponent], b'+' | b'-') {
+            exponent += 1;
+        }
+        let digits_start = exponent;
+        while exponent < bytes.len() && bytes[exponent].is_ascii_digit() {
+            exponent += 1;
+        }
+        if exponent > digits_start {
+            end = exponent;
+        }
+    }
+    non_nan(text[..end].parse().ok())
+}
+
+/// NaN compares like text without a number.
+fn non_nan(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| !value.is_nan())
+}
+
+/// GNU `general_numcompare`: NaN sorts before every number; two NaNs tie.
+fn compare_general(a: &str, b: &str) -> Ordering {
+    match (general_number(a), general_number(b)) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+    }
 }
 
 /// Full comparison used for ordering (sort and `-c`): falls back to a
