@@ -173,6 +173,6 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/wangdxnum1/RuxCmd/releases/download/v0.5.25/ruxcmd-0.5.25-x86_64-pc-windows-msvc.zip
-    InstallerSha256: CF8CE0D2073BEF78A9EAEB13FEBB63CE9743C76EB5ED9527F78E4A566C5B38F6
+    InstallerSha256: 0F26B3A26320CB14E0B7EFAD56FC8DE39D8FC497DEBFCA19BE721057F5A82200
 ManifestType: installer
 ManifestVersion: 1.6.0
