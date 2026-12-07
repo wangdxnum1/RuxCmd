@@ -41275,3 +41275,29 @@ Plan：docs/superpowers/plans/2026-10-25-round16-zero-terminated.md。
 - 测试：五个 crate 新增 RED→GREEN 集成测试（join 11、sort 14+3、sed 6、od 1、uniq 2）；五个受影响 crate `cargo test` 全绿；cargo fmt/check/clippy 全绿；全量 workspace 测试卡在既有 awk coprocess 测试（非本轮改动，已取消）；`scripts/build.ps1 -Task Verify` 因 PowerShell 沙盒 ACL 无法 spawn cargo，改用直接 cargo 命令。
 - 验证：difftest-scan 95/95 全绿；release 构建成功。计划：docs/superpowers/plans/2026-11-29-round44-diffscan-convergence.md；SDD ledger：.superpowers/sdd/2026-11-29-round44-diffscan-convergence/progress.md。
 - 独立评审后补修（未被 95 用例覆盖的边界）：sed 正则 addr2 不在开行判断、`c` 文本在 -n 下仍输出、a/i/c 行内文本吃到表达式结尾（含 `;`）、append 按序入队、步长 0 报错；sort 取 -n/-g/-h/-M 中最后出现者；join -o 缺失非键字段输出空串、校验 -o 0.1/-a3；difftest-scan PR 页眉归一化不再误删日期时间内容行。全部 RED→GREEN 带集成测试（sed 新增 review_round44.rs 8 项）。最终复核：fmt/clippy/受影响 crate 测试/release 构建/difftest-scan 95/95/git diff --check 全绿。
+
+---
+
+# Round 45 Progress Ledger(声明选项覆盖 133 用例)
+
+- 计划:docs/superpowers/plans/2026-11-29-round45-diffscan-options.md;工作区 .superpowers/sdd/2026-11-29-round45-diffscan-options/。
+- 结果:complete(提交 d0b8e60 test(difftest): Round 45 declared options coverage (133/133))。
+- 本条为补记(Round 47 收口时回填),执行期间未在旧台账留痕。
+
+# Round 46 Progress Ledger(grep/numfmt 差分覆盖与退出契约)
+
+- 设计:docs/superpowers/specs/2026-11-30-round46-grep-numfmt-diffscan-design.md(2026-11-30 撰写,2026-12-07 补提交 7504c0b)。
+- 结果:complete(提交 30f0893 test(difftest): add Round 46 grep/numfmt coverage with explicit exit contract;发布 0.5.25 提交 9ad637d)。
+- 偏离记录:设计文档写明「不 bump、不打 tag、不发布」,实际 0.5.25 完成了版本 bump、tag v0.5.25 与 GitHub Release。本条只记录事实,不追溯改写。
+- 缺陷暴露(由 Round 47 复核发现):扫描当时已是 166/21 红状态(参照为 WinuxCmd 1.2.1、非 GNU),且 difftest-scan.sh 不在任何 CI 门禁中,红色结果随 0.5.25 一并发布。
+- 本条为补记(Round 47 收口时回填)。
+
+# Round 47 Progress Ledger(差分参照诚实化与门禁接入)
+
+- 计划:docs/superpowers/plans/2026-12-07-round47-difftest-gating.md;工作区 .superpowers/sdd/2026-12-07-round47-difftest-gating/progress.md(含逐条 Ruling)。
+- 分支 round47/difftest-gating,基线 main 9ad637d。
+- 范围:不改 crates/** 行为。21 个失败三分类:A 类 7 条 sort -b 整行键、B 类 12 条 GNU 诊断文案/引号、C 类 3 条语义分歧(sed 1~0、sort -M -n、sort -g -M)。
+- Task 1 complete(05a6835):REF_KIND 参照识别、cmp_gnu_only、lagging 计数、--self-test refkind/gnuonly。本机 pass=165 fail=3 known=5 lagging=19,exit 1。
+- Task 2 complete(4bb7e13):CI 新增 difftest job(windows-2025 真 GNU 参照),windows job 未改动;required status check 待维护者在仓库设置开启。
+- Task 3 complete(7504c0b + 本提交):补提交 Round 46 设计文档、刷新迭代状态页至 0.5.25、CHANGELOG Unreleased、清理 CON/f。
+- 待办:推送分支并观察 difftest job 的 REFERENCE: kind= 行;若 A 类在真 GNU 上失败则以红呈现,不扩大登记范围。

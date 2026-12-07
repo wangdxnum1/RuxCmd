@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- 差分基建:`scripts/difftest-scan.sh` 按参照二进制 `--version` 横幅识别参照类型(`REF_KIND=gnu|winux`,探测失败退出 2),新增 `cmp_gnu_only`:参照为真 GNU 时与 `cmp_case` 完全等价,参照为 WinuxCmd 时两侧仍执行、计入 `lagging` 并只印一行,不再把「参照落后」与「产品差异」混为一谈;汇总行新增 `lagging=N`。
+- 差分基建:7 条 `sort -b` 整行键场景(A 类)与 12 条 GNU 诊断文案/引号场景(B 类:sed 7、join 5)改为 `cmp_gnu_only`;`sed 1~0`、`sort -M -n`、`sort -g -M`(C 类语义分歧)保持 `cmp_case` 并在 GNU 实测前保持失败。本机(WinuxCmd 1.2.1 参照)结果 pass=165 fail=3 known=5 lagging=19,退出码 1。
+- 差分基建:新增 `--self-test refkind` 与 `--self-test gnuonly` 自测,覆盖参照识别与两种比较分支。
+- CI:新增 `difftest` job(windows-2025),在 runner 自带的真 GNU coreutils 上运行同一扫描脚本;`windows` job 未改动。维护者需在仓库设置中把该 job 设为 required status check。
+- 文档:补提交 Round 46 设计文档;迭代状态页刷新至 0.5.25。
+
 ## 0.5.25 — GNU 对齐补强与 grep/numfmt 差分覆盖(2026-12-06)
 
 - join:按 GNU 8.32 对齐选项解析、排序顺序检查与 `-o` 字段输出；补充 GNU 文件名诊断与选项组合集成测试。
