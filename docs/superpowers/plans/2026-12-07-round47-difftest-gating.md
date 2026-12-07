@@ -38,31 +38,31 @@
 - Consumes: 现有 `cmp_case`、`known_diff`、`finish`、`$GNU_BIN`。
 - Produces: 全局变量 `REF_KIND`（`gnu` 或 `winux`）；函数 `cmp_gnu_only DESC REF_BIN RUX_BIN [ARGS…]`；计数器 `lagging`；`finish` 汇总行新增 `lagging=L` 字段。
 
-- [ ] **Step 1: 写自测——参照探测必须区分 GNU 与 WinuxCmd**
+- [x] **Step 1: 写自测——参照探测必须区分 GNU 与 WinuxCmd**
 
 在 `--self-test` 分支旁新增 `--self-test refkind`：用 `--version` 输出含 `WinuxCmd` 时 `REF_KIND=winux`，否则 `gnu`；断言两分支。先跑应失败（`REF_KIND` 未定义）。
 
-- [ ] **Step 2: 实现参照探测**
+- [x] **Step 2: 实现参照探测**
 
 在 L246 `REFERENCE: dir=…` 之后，对 `"$GNU_BIN/sort" --version` 做匹配：含 `WinuxCmd` → `REF_KIND=winux`；否则 `REF_KIND=gnu`；探测失败 → `exit 2`（参照缺失不得视为相等证据）。
 
-- [ ] **Step 3: 实现 `cmp_gnu_only` 与 `lagging` 计数器**
+- [x] **Step 3: 实现 `cmp_gnu_only` 与 `lagging` 计数器**
 
 签名 `cmp_gnu_only DESC REF_BIN RUX_BIN [ARGS…]`。`REF_KIND=gnu` 时完全等价 `cmp_case`；`REF_KIND=winux` 时执行两侧、`lagging=$((lagging+1))`、只印一行 `LAGGING (reference is not GNU): DESC (exit g=G r=R)`。在 `finish` 的 `===` 行追加 ` lagging=$lagging`，并在失败时把它列入 `failed_cases` 之前先印 `lagging` 清单。
 
-- [ ] **Step 4: 迁移 A 类 6 条**
+- [x] **Step 4: 迁移 A 类 6 条**
 
 把 L556–L561 的 `sort -b tabs`、`sort -br`、`sort -bf`、`sort -k1,1 -b raw tie-break`、`sort -c -b disorder`、`sort -u -b` 从 `cmp_case` 改为 `cmp_gnu_only`，并在块前注释写明：WinuxCmd 1.2.1 不对整行键应用 `-b`，RuxCmd 依 GNU 8.32。
 
-- [ ] **Step 5: 迁移 B 类 13 条**
+- [x] **Step 5: 迁移 B 类 13 条**
 
 把 L585–L612 中 `sed junk after command`、`sed text command without text`、`sed comment with address`、`sed s flag repeated`、`sed s number 0`、`sed -f error names the file`、`sed v newer`，以及 L612 块的 `join -a 3`、`join -o 3.1`、`join -t ,,`、`join one operand`、`join missing file` 改为 `cmp_gnu_only`。
 
-- [ ] **Step 6: 保持 C 类 2 条为 `cmp_case`**
+- [x] **Step 6: 保持 C 类 2 条为 `cmp_case`**
 
 `sed 1~0`、`sort -M -n`、`sort -g -M` 不动，加注释「C 类：语义分歧，GNU 实测前保持失败」。
 
-- [ ] **Step 7: 跑扫描验证**
+- [x] **Step 7: 跑扫描验证**
 
 运行 `bash scripts/difftest-scan.sh`。预期：`pass=167 fail=2 known=5 lagging=19`，`fail` 仅含 `sed 1~0`、`sort -M -n`/`sort -g -M`（C 类），退出码 1。再跑 `--self-test refkind` 应通过。
 
@@ -77,15 +77,15 @@
 - Consumes: Task 1 的 `REF_KIND` 自动切换。
 - Produces: CI job `difftest`，在 `windows-2025` 上运行 `bash scripts/difftest-scan.sh`。
 
-- [ ] **Step 1: 写 workflow**
+- [x] **Step 1: 写 workflow**
 
 新增 job `difftest`：`runs-on: windows-2025`，步骤为 checkout（`persist-credentials: false`）→ 安装 rust 工具链 → `cargo build --workspace --bins --release --target x86_64-pc-windows-msvc --locked` → 运行 `bash scripts/difftest-scan.sh "$PWD/target/x86_64-pc-windows-msvc/release"`。脚本以 `REF_KIND=gnu` 跑：A/B 类走 `cmp_case` 语义，C 类若 GNU 与 RuxCmd 一致则通过。
 
-- [ ]  **Step 2: 本机模拟 CI 路径**
+- [ ] **Step 2: 本机模拟 CI 路径**（Ruling：只能部分模拟——`$1` 生效、toolchain channel 提取可用；runner `/usr/bin/sort` 是否真 GNU 本机无法验证，以推送后 job 输出的 `REFERENCE: kind=` 行为准）
 
 无法在本机启动真 GNU，故以 `--self-test refkind` 之外的方式验证脚本参数：`bash scripts/difftest-scan.sh <dir>` 接受自定义二进制目录参数。验证 `$1` 为 release 目录时 `BIN=$R` 生效。
 
-- [ ] **Step 3: 提交并观察 CI**
+- [x] **Step 3: 提交并观察 CI**（已提交 4bb7e13；观察需推送分支，待维护者授权）
 
 提交后推送，观察 `difftest` job 结果。若 A 类在真 GNU 上失败，说明 RuxCmd 的 `sort -b` 语义有误，以失败呈现，不修改登记范围。
 
@@ -93,7 +93,7 @@
 
 本步骤需要维护者操作 GitHub 仓库设置，计划中只记录该步骤。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ---
 
@@ -106,19 +106,19 @@
 **Interfaces:**
 - Consumes: Task 1/2 的验证结果。
 
-- [ ] **Step 1: 提交 Round 46 设计文档**
+- [x] **Step 1: 提交 Round 46 设计文档**
 
 `git add docs/superpowers/specs/2026-11-30-round46-grep-numfmt-diffscan-design.md` 并提交。
 
-- [ ] **Step 3: 补台账**
+- [x] **Step 3: 补台账**
 
 `.superpowers/sdd/progress.md` 追加 Round 45、46、47 条目；新建 `.superpowers/sdd/2026-12-07-round47-difftest-gating/progress.md`，记录 BASE、范围、验证命令与结果。
 
-- [ ] **Step 2: 刷新状态页与 CHANGELOG**
+- [x] **Step 2: 刷新状态页与 CHANGELOG**
 
 [docs/iteration-status.md](docs/iteration-status.md) 「当前状态」块更新到 0.5.现状：版本 0.5.25，最新发布 v0.5.25，质量栏写明 difftest-scan 163/192（含 C 类 2 条待 GNU 实测）、已接 CI 门禁；[CHANGELOG.md](CHANGELOG.md) 顶部加 `## Unreleased` 段，写明扫描分类机制、CI 门禁与文档收口。
 
-- [ ] **Step 4: 清理工作区**
+- [x] **Step 4: 清理工作区**
 
 删除 `CON`、`f`；在 `.gitignore` 追加 `/CON`、`/f` 防止再次出现。也可考虑 `target/plan-draft.md` 与 `target/probe*.sh`（git-ignored，无需提交）。
 
@@ -132,3 +132,9 @@
 - Step scan：Task 1 Step 7 的预期数字 `pass=167 fail=2 known=5 lagging=19` 是按当前 166+2(C 类 sort 两条计 fail) 算出，执行时以实测为准，如不符先查原因。
 - Type consistency：`REF_KIND`、`cmp_gnu_only`、`lagging` 三个名字在 Task 1/2 中一致。
 - Proportion：计划长度与 spec 相当。
+
+## 执行后记（2026-12-07）
+
+- 实测计数与 brief 预估不同：brief 预估 pass=167 fail=2 lagging=19，实际 **pass=165 fail=3 known=5 lagging=19**（共 192）。差异来源：原 `sort -b`（s.txt）是第 7 条 A 类而非 pass；C 类为 3 条（`sed 1~0`、`sort -M -n`、`sort -g -M`）而非 2 条。
+- 追加修复（8994884）：`cmp_sh` 先 `cd "$TDIR"` 再执行 `"$R/<tool>.exe"`，`$1` 为相对路径时两条 split 用例会假失败（本机复现 163/5）。已在启动时把 `R` 解析为绝对路径。
+- 未做：推送分支、观察 `difftest` job、required status check（后两者需维护者操作）。
