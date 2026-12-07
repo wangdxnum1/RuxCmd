@@ -13,12 +13,13 @@ mkdir -p "$D"
 fail=0
 pass=0
 known=0
+lagging=0
 failed_cases=()
 
 # Exit contract: any failed scenario makes the whole scan fail. Keeping this
 # in finish() lets --self-test exercise the exact same path as a real scan.
 finish() {
-  echo "=== pass=$pass fail=$fail known=$known ==="
+  echo "=== pass=$pass fail=$fail known=$known lagging=$lagging ==="
   if [ "$fail" -gt 0 ]; then
     printf '%s\n' "${failed_cases[@]}"
     exit 1
@@ -26,11 +27,26 @@ finish() {
   exit 0
 }
 
-# Controlled proof of that contract (Round 46 acceptance):
+# Classify the reference by its --version banner. "winux" means the binary at
+# $GNU_BIN is WinuxCmd, NOT GNU, so a difference against it is evidence about
+# the reference, not about RuxCmd. A probe that cannot run the binary fails
+# (return 2); callers must treat that as an error, never as "gnu".
+probe_ref_kind() {
+  local bin="$1" banner
+  if ! banner=$("$bin" --version 2>&1); then return 2; fi
+  case "$banner" in
+    *WinuxCmd*) echo winux ;;
+    *)          echo gnu ;;
+  esac
+}
+
+# Controlled proof of the exit contract (Round 46 acceptance):
 #   bash scripts/difftest-scan.sh --self-test match     -> exit 0
 #   bash scripts/difftest-scan.sh --self-test mismatch  -> exit 1
 # No product binary or reference tool is involved.
-if [ "${1:-}" = "--self-test" ]; then
+
+
+if [ "${1:-}" = "--self-test" ] && { [ -z "${2:-}" ] || [ "${2:-}" = "match" ] || [ "${2:-}" = "mismatch" ]; }; then
   left=$(printf 'same'); right=$(printf 'same')
   if [ "${2:-match}" = "mismatch" ]; then right=$(printf 'different'); fi
   if [ "$left" = "$right" ]; then
@@ -154,6 +170,34 @@ known_diff() {
   echo "  ruxcmd    stderr: $(cat /tmp/r.err | tr '\n' '|')"
 }
 
+# Compare a scenario whose ONLY trustworthy arbiter is a real GNU (Round 47).
+# REF_KIND=gnu  -> identical to cmp_case: equality passes, a difference fails.
+# REF_KIND=winux -> the reference is known not to be GNU, so its output is
+#   not evidence either way. Both sides still run (a crash or a wrong exit
+#   stays visible); the scenario is counted in `lagging` and printed as one
+#   line so the log stays auditable without the byte dumps known_diff emits.
+cmp_gnu_only() {
+  if [ "$REF_KIND" = gnu ]; then
+    cmp_case "$@"
+    return
+  fi
+  local desc="$1"; shift
+  local gnu_cmd="$1"; shift
+  local rux="$1"; shift
+  local g_out r_out g_code r_code
+  if [ -n "$STDIN_FILE" ]; then
+    g_out=$("$gnu_cmd" "$@" < "$STDIN_FILE" 2>/tmp/g.err; echo "XEXIT=$?")
+    r_out=$("$rux" "$@" < "$STDIN_FILE" 2>/tmp/r.err; echo "XEXIT=$?")
+  else
+    g_out=$("$gnu_cmd" "$@" 2>/tmp/g.err; echo "XEXIT=$?")
+    r_out=$("$rux" "$@" 2>/tmp/r.err; echo "XEXIT=$?")
+  fi
+  g_code="${g_out##*XEXIT=}"
+  r_code="${r_out##*XEXIT=}"
+  lagging=$((lagging+1))
+  echo "LAGGING (reference is not GNU): $desc (exit g=$g_code r=$r_code)"
+}
+
 # Run two independent shell scripts (one per implementation) and compare.
 cmp_sh() {
   local desc="$1" g_script="$2" r_script="$3"
@@ -231,6 +275,46 @@ cmp_self() {
   fi
 }
 
+if [ "${1:-}" = "--self-test" ] && [ "${2:-}" = "refkind" ]; then
+  # Exercise the production probe with three fake reference binaries.
+  fake="$D/fake-ref"; mkdir -p "$fake"
+  printf '#!/usr/bin/env bash\necho "sort (WinuxCmd 1.2.1) 1.2.1"\n' > "$fake/winux-sort"
+  printf '#!/usr/bin/env bash\necho "sort (GNU coreutils) 8.32"\n' > "$fake/gnu-sort"
+  printf '#!/usr/bin/env bash\nexit 3\n' > "$fake/dead-sort"
+  chmod +x "$fake"/*
+  got=$(probe_ref_kind "$fake/winux-sort")
+  if [ "$got" = winux ]; then pass=$((pass+1)); else fail=$((fail+1)); failed_cases+=("refkind: WinuxCmd banner -> winux (got '$got')"); fi
+  got=$(probe_ref_kind "$fake/gnu-sort")
+  if [ "$got" = gnu ]; then pass=$((pass+1)); else fail=$((fail+1)); failed_cases+=("refkind: GNU banner -> gnu (got '$got')"); fi
+  if probe_ref_kind "$fake/dead-sort" >/dev/null 2>&1; then
+    fail=$((fail+1)); failed_cases+=("refkind: unrunnable reference must fail the probe")
+  else
+    pass=$((pass+1))
+  fi
+  finish
+fi
+
+if [ "${1:-}" = "--self-test" ] && [ "${2:-}" = "gnuonly" ]; then
+  # cmp_gnu_only must compare against a real GNU exactly like cmp_case, but
+  # against a non-GNU reference it must only record (LAGGING), never pass
+  # or fail. Both branches are exercised with fake binaries.
+  fake="$D/fake-gnu"; mkdir -p "$fake/ref" "$fake/rux"
+  printf '#!/usr/bin/env bash\necho ref-out\n' > "$fake/ref/same"
+  printf '#!/usr/bin/env bash\necho ref-out\n' > "$fake/rux/same"
+  printf '#!/usr/bin/env bash\necho ref-out\n' > "$fake/ref/diff"
+  printf '#!/usr/bin/env bash\necho OTHER\n' > "$fake/rux/diff"
+  chmod +x "$fake"/*/*
+  REF_KIND=winux; lagging=0; pass=0; fail=0
+  cmp_gnu_only "selftest winux same" "$fake/ref/same" "$fake/rux/same"
+  cmp_gnu_only "selftest winux diff" "$fake/ref/diff" "$fake/rux/diff"
+  if [ "$lagging" = 2 ] && [ "$pass" = 0 ] && [ "$fail" = 0 ]; then pass=1; fail=0; else fail=1; pass=0; failed_cases+=("gnuonly/winux: want lagging=2 pass=0 fail=0, got lagging=$lagging pass=$pass fail=$fail"); fi
+  REF_KIND=gnu; lagging=0; pass=0; fail=0
+  cmp_gnu_only "selftest gnu same" "$fake/ref/same" "$fake/rux/same"
+  cmp_gnu_only "selftest gnu diff" "$fake/ref/diff" "$fake/rux/diff"
+  if [ "$lagging" = 0 ] && [ "$pass" = 1 ] && [ "$fail" = 1 ]; then pass=$((pass+1)); fail=0; else fail=1; failed_cases+=("gnuonly/gnu: want lagging=0 pass=1 fail=1, got lagging=$lagging pass=$pass fail=$fail"); fi
+  finish
+fi
+
 BIN=$R
 
 # ---- Reference provenance (Round 46 acceptance) ----------------------------
@@ -245,6 +329,15 @@ for ref_tool in grep numfmt sort join sed; do
 done
 echo "REFERENCE: dir=$GNU_BIN grep=$("$GNU_BIN/grep" --version 2>&1 | head -1)"
 echo "REFERENCE: numfmt=$("$GNU_BIN/numfmt" --version 2>&1 | head -1)"
+# Reference kind (Round 47): the same scan runs against a real GNU on CI and
+# against WinuxCmd locally. Every scenario below switches on REF_KIND so the
+# comparison mode follows the reference actually present, never a human's
+# memory of which machine it is.
+if ! REF_KIND=$(probe_ref_kind "$GNU_BIN/sort"); then
+  echo "ERROR: cannot probe reference kind: $GNU_BIN/sort --version failed" >&2
+  exit 2
+fi
+echo "REFERENCE: kind=$REF_KIND"
 echo "LOCALE: LANG=${LANG:-<unset>} LC_ALL=${LC_ALL:-<unset>} LC_NUMERIC=${LC_NUMERIC:-<unset>}"
 NATIVE_GNU="/c/Program Files/Git/usr/bin/grep.exe"
 if [ -x "$NATIVE_GNU" ]; then
@@ -270,7 +363,9 @@ cmp_case "sort -rn"          sort "$BIN/sort.exe" -rn "$D/n.txt"
 cmp_case "sort -t, -k2"      sort "$BIN/sort.exe" -t, -k2 "$D/c.csv"
 cmp_case "sort -t, -k2n"     sort "$BIN/sort.exe" -t, -k2n "$D/c.csv"
 cmp_case "sort -c sorted"    sort "$BIN/sort.exe" -c "$D/w.txt"
-cmp_case "sort -b"           sort "$BIN/sort.exe" -b "$D/s.txt"
+# Round 47: the global -b whole-line gap (see the sort -b block below for the
+# full note) also covers this base fixture; only a real GNU can arbitrate it.
+cmp_gnu_only "sort -b"           sort "$BIN/sort.exe" -b "$D/s.txt"
 cmp_case "sort -h"           sort "$BIN/sort.exe" -h "$D/n.txt"
 cmp_case "sort -g"           sort "$BIN/sort.exe" -g "$D/n.txt"
 cmp_case "sort -s"           sort "$BIN/sort.exe" -s -n "$D/n.txt"
@@ -548,17 +643,21 @@ cmp_case "r45 join --nocheck-order" join "$BIN/join.exe" --nocheck-order "$D/f1.
 # whole-line behavior): a global -b skips leading blanks on the default
 # whole-line key as well as on explicit keys, and never reaches the
 # last-resort whole-line comparison.
+# Round 47: WinuxCmd 1.2.1 does NOT apply -b to the whole-line key (it keeps
+# '  lead' ahead of 'end', reports '  b','a' as ordered, and does not
+# dedupe '  a'/'a'). RuxCmd follows GNU 8.32 here. The local reference
+# therefore cannot arbitrate these; only a real GNU can (cmp_gnu_only).
 printf '  b\na\n' > "$D/b1.txt"
 printf '  a\na\n' > "$D/b2.txt"
 printf 'a a\n  a z\n' > "$D/btie.txt"
 printf '\ta\n  b\n\t\tc\n' > "$D/btab.txt"
 printf '  B\na\n' > "$D/bfold.txt"
-cmp_case "sort -b tabs"                sort "$BIN/sort.exe" -b "$D/btab.txt"
-cmp_case "sort -br"                    sort "$BIN/sort.exe" -b -r "$D/s.txt"
-cmp_case "sort -bf"                    sort "$BIN/sort.exe" -b -f "$D/bfold.txt"
-cmp_case "sort -k1,1 -b raw tie-break" sort "$BIN/sort.exe" -k1,1 -b "$D/btie.txt"
-cmp_case "sort -c -b disorder"         sort "$BIN/sort.exe" -c -b "$D/b1.txt"
-cmp_case "sort -u -b"                  sort "$BIN/sort.exe" -u -b "$D/b2.txt"
+cmp_gnu_only "sort -b tabs"                sort "$BIN/sort.exe" -b "$D/btab.txt"
+cmp_gnu_only "sort -br"                    sort "$BIN/sort.exe" -b -r "$D/s.txt"
+cmp_gnu_only "sort -bf"                    sort "$BIN/sort.exe" -b -f "$D/bfold.txt"
+cmp_gnu_only "sort -k1,1 -b raw tie-break" sort "$BIN/sort.exe" -k1,1 -b "$D/btie.txt"
+cmp_gnu_only "sort -c -b disorder"         sort "$BIN/sort.exe" -c -b "$D/b1.txt"
+cmp_gnu_only "sort -u -b"                  sort "$BIN/sort.exe" -u -b "$D/b2.txt"
 
 # GNU re-verification (2026-12-05): sed 4.9 script parsing, join 8.32 option
 # handling and input order check, sort -g/-M. The expected output of every
@@ -582,17 +681,24 @@ cmp_case "sed -n -f text block"          sed "$BIN/sed.exe" -n -f "$D/sed-block.
 cmp_case "sed -f #n quiets"              sed "$BIN/sed.exe" -f "$D/sed-quiet.sed" "$D/m.txt"
 cmp_case "sed -e -e order"               sed "$BIN/sed.exe" -e 's/o/0/' -e 's/0/o/' "$D/m.txt"
 cmp_case "sed 0,/re/"                    sed "$BIN/sed.exe" '0,/tw/s/e/E/' "$D/m.txt"
+# C class (Round 47): semantic disagreement. RuxCmd treats 1~0 as 1 (a
+# deliberate change, crates/sed/tests/gnu_scripts.rs:722); WinuxCmd rejects
+# it as "invalid step address". Only GNU can arbitrate, so this stays a
+# real cmp_case and stays RED until a GNU reference runs it.
 cmp_case "sed 1~0"                       sed "$BIN/sed.exe" '1~0p' "$D/m.txt"
 cmp_case "sed \$d over two files"        sed "$BIN/sed.exe" '$d' "$D/f1.txt" "$D/f2.txt"
 cmp_case "sed -s \$d per file"           sed "$BIN/sed.exe" -s '$d' "$D/f1.txt" "$D/f2.txt"
-cmp_case "sed junk after command"        sed "$BIN/sed.exe" 'pd' "$D/m.txt"
-cmp_case "sed text command without text" sed "$BIN/sed.exe" 'a' "$D/m.txt"
-cmp_case "sed comment with address"      sed "$BIN/sed.exe" '1#x' "$D/m.txt"
-cmp_case "sed s flag repeated"           sed "$BIN/sed.exe" 's/o/0/pp' "$D/m.txt"
-cmp_case "sed s number 0"                sed "$BIN/sed.exe" 's/o/0/0' "$D/m.txt"
-cmp_case "sed -f error names the file"   sed "$BIN/sed.exe" -f "$D/sed-bad.sed" "$D/m.txt"
+# B class (Round 47): GNU 4.9 diagnostic wording ("sed: -e expression #1,
+# char N: ..."). WinuxCmd prints a different wording; a wording difference
+# against a non-GNU reference is not evidence, so these need a real GNU.
+cmp_gnu_only "sed junk after command"        sed "$BIN/sed.exe" 'pd' "$D/m.txt"
+cmp_gnu_only "sed text command without text" sed "$BIN/sed.exe" 'a' "$D/m.txt"
+cmp_gnu_only "sed comment with address"      sed "$BIN/sed.exe" '1#x' "$D/m.txt"
+cmp_gnu_only "sed s flag repeated"           sed "$BIN/sed.exe" 's/o/0/pp' "$D/m.txt"
+cmp_gnu_only "sed s number 0"                sed "$BIN/sed.exe" 's/o/0/0' "$D/m.txt"
+cmp_gnu_only "sed -f error names the file"   sed "$BIN/sed.exe" -f "$D/sed-bad.sed" "$D/m.txt"
 cmp_case "sed v"                         sed "$BIN/sed.exe" 'v' "$D/m.txt"
-cmp_case "sed v newer"                   sed "$BIN/sed.exe" 'v 5.0' "$D/m.txt"
+cmp_gnu_only "sed v newer"                   sed "$BIN/sed.exe" 'v 5.0' "$D/m.txt"
 cmp_case "sed unreadable input"          sed "$BIN/sed.exe" 'p' "$D/nope.txt" "$D/m.txt"
 
 printf 'b 1\nc 2\na 3\n' > "$D/u1.txt"
@@ -605,16 +711,24 @@ cmp_case "join -t, -j 2"                 join "$BIN/join.exe" -t, -j 2 "$D/jt1.t
 cmp_case "join unsorted -a1"             join "$BIN/join.exe" -a1 "$D/u1.txt" "$D/u2.txt"
 cmp_case "join unsorted --check-order"   join "$BIN/join.exe" --check-order "$D/u1.txt" "$D/u2.txt"
 cmp_case "join unsorted --nocheck-order" join "$BIN/join.exe" --nocheck-order -a1 "$D/u1.txt" "$D/u2.txt"
-cmp_case "join -a 3"                     join "$BIN/join.exe" -a 3 "$D/j1.txt" "$D/j2.txt"
-cmp_case "join -o 3.1"                   join "$BIN/join.exe" -o 3.1 "$D/j1.txt" "$D/j2.txt"
-cmp_case "join -t ,,"                    join "$BIN/join.exe" -t ,, "$D/j1.txt" "$D/j2.txt"
-cmp_case "join one operand"              join "$BIN/join.exe" "$D/j1.txt"
-cmp_case "join missing file"             join "$BIN/join.exe" "$D/j1.txt" "$D/nope.txt"
+# B class (Round 47): GNU 8.32 quotes the offending argument ('3' in a C
+# locale, curly quotes in UTF-8) and WinuxCmd does not. RuxCmd emits curly
+# quotes on both sides in every locale (known B-class gap, not fixed in
+# Round 47). Wording/quote differences need a real GNU to arbitrate.
+cmp_gnu_only "join -a 3"                     join "$BIN/join.exe" -a 3 "$D/j1.txt" "$D/j2.txt"
+cmp_gnu_only "join -o 3.1"                   join "$BIN/join.exe" -o 3.1 "$D/j1.txt" "$D/j2.txt"
+cmp_gnu_only "join -t ,,"                    join "$BIN/join.exe" -t ,, "$D/j1.txt" "$D/j2.txt"
+cmp_gnu_only "join one operand"              join "$BIN/join.exe" "$D/j1.txt"
+cmp_gnu_only "join missing file"             join "$BIN/join.exe" "$D/j1.txt" "$D/nope.txt"
 
 printf '5\nabc\n-3\n' > "$D/gnan.txt"
 printf '1abc\n0.9\n 2\n1e\n' > "$D/gprefix.txt"
 cmp_case "sort -g non-numbers first"     sort "$BIN/sort.exe" -g "$D/gnan.txt"
 cmp_case "sort -g numeric prefix"        sort "$BIN/sort.exe" -g "$D/gprefix.txt"
+# C class (Round 47): semantic disagreement. RuxCmd rejects -M with -n/-g
+# ("options '-Mn' are incompatible", exit 2); WinuxCmd accepts the pair.
+# crates/sort/tests/month_and_char_keys.rs:78-83 pins RuxCmd's behavior.
+# Only GNU can arbitrate; stays a real cmp_case and stays RED.
 cmp_case "sort -M -n"                    sort "$BIN/sort.exe" -M -n "$D/n.txt"
 cmp_case "sort -g -M"                    sort "$BIN/sort.exe" -g -M "$D/n.txt"
 
