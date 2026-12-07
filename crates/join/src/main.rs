@@ -956,10 +956,10 @@ mod tests {
             if !lc_all.is_empty() {
                 names.push(("LC_ALL", lc_all));
             }
-            if let Some(v) = lang {
-                if !v.is_empty() {
-                    names.push(("LANG", v));
-                }
+            if let Some(v) = lang
+                && !v.is_empty()
+            {
+                names.push(("LANG", v));
             }
             let quoted = with_env(&names, || quote("3"));
             let want = if curly { "\u{2018}3\u{2019}" } else { "'3'" };
