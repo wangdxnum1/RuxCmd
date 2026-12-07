@@ -118,7 +118,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x981a2\xe2\x80\x99\n",
+        b"join: invalid field number: '1a2'\n",
     );
     // `-v 1`
     assert_gnu(files, &["-v", "1", "@s1", "@s2"], b"", 0, b"c 3\n", b"");
@@ -169,7 +169,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98x\xe2\x80\x99\n",
+        b"join: invalid field number: 'x'\n",
     );
     // `-a 3`
     assert_gnu(
@@ -178,7 +178,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x983\xe2\x80\x99\n",
+        b"join: invalid field number: '3'\n",
     );
     // `-a 0`
     assert_gnu(
@@ -187,7 +187,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x980\xe2\x80\x99\n",
+        b"join: invalid field number: '0'\n",
     );
     // `-a 01` is file 1
     assert_gnu(
@@ -205,7 +205,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98s1\xe2\x80\x99\n",
+        b"join: invalid field number: 's1'\n",
     );
     // `-a` takes the next argument, even a file name
     assert_gnu(
@@ -214,7 +214,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98s1\xe2\x80\x99\n",
+        b"join: invalid field number: 's1'\n",
     );
     // `-v x`
     assert_gnu(
@@ -223,7 +223,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98x\xe2\x80\x99\n",
+        b"join: invalid field number: 'x'\n",
     );
     // `-a1 -a 9`: the second value is validated too
     assert_gnu(
@@ -232,7 +232,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x989\xe2\x80\x99\n",
+        b"join: invalid field number: '9'\n",
     );
     // `-v -a1`: -a1 is the argument of -v
     assert_gnu(
@@ -241,7 +241,7 @@ fn unpaired_options() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98-a1\xe2\x80\x99\n",
+        b"join: invalid field number: '-a1'\n",
     );
 }
 
@@ -265,7 +265,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid file number in field spec: \xe2\x80\x983.1\xe2\x80\x99\n",
+        b"join: invalid file number in field spec: '3.1'\n",
     );
     // junk
     assert_gnu(
@@ -274,7 +274,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid file number in field spec: \xe2\x80\x98x\xe2\x80\x99\n",
+        b"join: invalid file number in field spec: 'x'\n",
     );
     // `1` alone is not a field specifier
     assert_gnu(
@@ -283,7 +283,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field specifier: \xe2\x80\x981\xe2\x80\x99\n",
+        b"join: invalid field specifier: '1'\n",
     );
     // `1.x`
     assert_gnu(
@@ -292,7 +292,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98x\xe2\x80\x99\n",
+        b"join: invalid field number: 'x'\n",
     );
     // a trailing comma
     assert_gnu(
@@ -301,7 +301,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid file number in field spec: \xe2\x80\x98\xe2\x80\x99\n",
+        b"join: invalid file number in field spec: ''\n",
     );
     // a leading comma
     assert_gnu(
@@ -310,7 +310,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid file number in field spec: \xe2\x80\x98\xe2\x80\x99\n",
+        b"join: invalid file number in field spec: ''\n",
     );
     // `0` is the key
     assert_gnu(files, &["-o", "0", "@s1", "@s2"], b"", 0, b"a\nb\n", b"");
@@ -321,7 +321,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field specifier: \xe2\x80\x980.1\xe2\x80\x99\n",
+        b"join: invalid field specifier: '0.1'\n",
     );
     // `1.0`
     assert_gnu(
@@ -330,7 +330,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x980\xe2\x80\x99\n",
+        b"join: invalid field number: '0'\n",
     );
     // a field no line has is empty
     assert_gnu(files, &["-o", "2.9", "@s1", "@s2"], b"", 0, b"\n\n", b"");
@@ -404,7 +404,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field specifier: \xe2\x80\x980.2\xe2\x80\x99\n",
+        b"join: invalid field specifier: '0.2'\n",
     );
     // a field beyond the line
     assert_gnu(
@@ -431,7 +431,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid file number in field spec: \xe2\x80\x98\xe2\x80\x99\n",
+        b"join: invalid file number in field spec: ''\n",
     );
     // `1..1`
     assert_gnu(
@@ -440,7 +440,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98.1\xe2\x80\x99\n",
+        b"join: invalid field number: '.1'\n",
     );
     // an empty spec inside the list
     assert_gnu(
@@ -449,7 +449,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid file number in field spec: \xe2\x80\x98\xe2\x80\x99\n",
+        b"join: invalid file number in field spec: ''\n",
     );
     // `01.1`
     assert_gnu(
@@ -458,7 +458,7 @@ fn output_format() {
         b"",
         1,
         b"",
-        b"join: invalid field specifier: \xe2\x80\x9801.1\xe2\x80\x99\n",
+        b"join: invalid field specifier: '01.1'\n",
     );
     // `auto` with unpaired lines pads to the first line
     assert_gnu(
@@ -498,7 +498,7 @@ fn field_numbers() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x980\xe2\x80\x99\n",
+        b"join: invalid field number: '0'\n",
     );
     // `-2 0`
     assert_gnu(
@@ -507,7 +507,7 @@ fn field_numbers() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x980\xe2\x80\x99\n",
+        b"join: invalid field number: '0'\n",
     );
     // `-1 x`
     assert_gnu(
@@ -516,7 +516,7 @@ fn field_numbers() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x98x\xe2\x80\x99\n",
+        b"join: invalid field number: 'x'\n",
     );
     // a join field no line has: every key is empty
     assert_gnu(files, &["-1", "5", "@s1", "@s2"], b"", 0, b"", b"");
@@ -558,7 +558,7 @@ fn field_numbers() {
         b"",
         1,
         b"",
-        b"join: multi-character tab \xe2\x80\x98::\xe2\x80\x99\n",
+        b"join: multi-character tab '::'\n",
     );
     // `-1 01` is field 1
     assert_gnu(
@@ -576,7 +576,7 @@ fn field_numbers() {
         b"",
         1,
         b"",
-        b"join: invalid field number: \xe2\x80\x981.5\xe2\x80\x99\n",
+        b"join: invalid field number: '1.5'\n",
     );
 }
 
@@ -791,7 +791,7 @@ fn operands() {
         b"",
         1,
         b"",
-        b"join: missing operand after \xe2\x80\x98s1\xe2\x80\x99\nTry 'join --help' for more information.\n",
+        b"join: missing operand after 's1'\nTry 'join --help' for more information.\n",
     );
     // three operands
     assert_gnu(

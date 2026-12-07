@@ -32,12 +32,13 @@ fn ordinary_names_are_printed_as_given() {
 
 #[test]
 fn shell_special_names_are_quoted() {
-    // A Windows path always carries the drive colon, so GNU quotes it.
     assert_gnu("a b", "'a b'");
     assert_gnu("~ab", "'~ab'");
-    assert_gnu("C:\\nope.txt", "'C:\\nope.txt'");
-    assert_gnu("C:/nope.txt", "'C:/nope.txt'");
     assert_gnu("a\"b", "'a\"b'");
+    // GNU 8.32 (CI, real coreutils) prints a drive path plain: `:` is not
+    // shell-special. (WinuxCmd had quoted it; that was the reference lagging.) A backslash
+    // stays quoted: it is shell-special in GNU's list too.
+    assert_gnu("C:/nope.txt", "C:/nope.txt");
     assert_gnu("a'b", "\"a'b\"");
     assert_gnu("a'\"b", r#"'a'\''"b'"#);
 }

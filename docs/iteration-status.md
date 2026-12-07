@@ -10,15 +10,15 @@
 - 逐轮执行记录：[旧台账](../.superpowers/sdd/progress.md)（Round 26–34 覆盖 0.5.2–0.5.10）。
 - 发布基线稳定化的原始设计与计划：[设计](superpowers/specs/2026-11-07-release-baseline-design.md)、[实施计划](superpowers/plans/2026-11-07-release-baseline.md)。
 
-## 当前状态（2026-11-28）
+## 当前状态（2026-12-07）
 
 | 项目 | 值 |
 | --- | --- |
-| 套件版本 | **0.5.22**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
-| 最新发布 | **v0.5.21** 已成功发布（uniq 分组扩展、comm 校验开关、sha 家族 `--strict`、dd conv 完整面）；**v0.5.22** 为 awk 记录层与伪规则版本，走 GitHub Actions Release workflow 发布四资产 |
-| 发布自动化 | v0.5.15 引入的发布后清单哈希自动同步步骤在 v0.5.21 首次真正走到推送分支即暴露 detached-HEAD 缺陷（`git push origin main` 无本地 main），已修复——同步提交现基于 `origin/main` 落盘；v0.5.22 起验证端到端自动化 |
+| 套件版本 | **0.5.25**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
+| 最新发布 | **v0.5.25** 已发布（GNU 对齐补强：join 8.32 选项解析、sed 4.9 脚本解析、sort `-b` 整行键与 `-M`/`-n` 冲突；Round 46 grep 11 + numfmt 8 差分场景） |
+| 发布自动化 | v0.5.15 引入的发布后清单哈希自动同步步骤已稳定；Release workflow 发布四资产 |
 | 命令 / 包 | 145 个 crate → 142 个独立可执行文件 |
-| 质量 | 全量 Rust 测试（排除 chmod/chown/nohup/traceroute 四个沙盒受限包）+ clippy `-D warnings` + compat-check + check-manifests 全绿；GNU 逐字节差分用例按命令建电池（uniq 36、comm 13、dd 31、awk RS 16、awk 伪规则 14 等） |
+| 质量 | 全量 Rust 测试 + clippy `-D warnings` + compat-check + check-manifests 全绿；`scripts/difftest-scan.sh` 本机 192 场景：pass=165、fail=3（C 类语义分歧，待 GNU 实测）、known=5、lagging=19（参照非 GNU，仅 CI 真 GNU 可裁定）；自 v0.5.25 起扫描接入 CI（`difftest` job，runner 真 GNU 参照） |
 | 方向 | 分发落地（winget/scoop 提交、文档站）按维护者决定暂缓，当前以稳定性与 GNU 移植准确性为轴 |
 
 当日（2026-11-07）连续发布 **11 个版本**（v0.5.0 → v0.5.10），随后以 0.5.11 收口文档与进度。主要增量均为 GNU 逐字节对齐与基建：

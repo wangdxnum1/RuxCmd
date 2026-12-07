@@ -21,9 +21,31 @@ enum FieldSplit {
     WholeLine,
 }
 
-/// GNU's `quote()`: the quotation marks a UTF-8 locale prints.
+/// Whether the locale is a UTF-8 one. GNU's `quotearg` picks its quotation
+/// marks from the locale: `‘’` under UTF-8, plain `''` under C/POSIX.
+/// The Windows C runtime does not track `LC_*`; read the environment the
+/// way GNU does, so `LC_ALL=C` keeps producing straight quotes.
+fn locale_is_utf8() -> bool {
+    let value = std::env::var_os("LC_ALL")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("LC_CTYPE"))
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("LANG"));
+    let Some(value) = value else { return false };
+    let value = value.to_string_lossy().to_ascii_lowercase();
+    if value == "c" || value == "posix" {
+        return false;
+    }
+    value.ends_with("utf-8") || value.ends_with("utf8")
+}
+
+/// GNU's `quote()`: the quotation marks the locale prints.
 fn quote(text: &str) -> String {
-    format!("\u{2018}{text}\u{2019}")
+    if locale_is_utf8() {
+        format!("\u{2018}{text}\u{2019}")
+    } else {
+        format!("'{text}'")
+    }
 }
 
 /// Print a GNU-style diagnostic and exit.
@@ -111,7 +133,6 @@ fn is_shell_special(c: char, index: usize) -> bool {
             | '('
             | ')'
             | '*'
-            | ':'
             | ';'
             | '<'
             | '='
@@ -846,7 +867,34 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::quotef;
+    use super::{quote, quotef};
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_env<T>(set: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved: Vec<(String, Option<std::ffi::OsString>)> = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .map(|k| (k.to_string(), std::env::var_os(k)))
+            .collect();
+        for (k, _) in &saved {
+            // SAFETY: no other thread reads the environment during this test
+            // (serialized by ENV_LOCK); the test harness itself spawns no threads.
+            unsafe { std::env::remove_var(k) };
+        }
+        for (k, v) in set {
+            unsafe { std::env::set_var(k, v) };
+        }
+        let out = f();
+        for (k, v) in saved {
+            match v {
+                Some(v) => unsafe { std::env::set_var(&k, v) },
+                None => unsafe { std::env::remove_var(&k) },
+            }
+        }
+        out
+    }
 
     /// Every value is how GNU join 8.32 prints an unreadable file of that
     /// name (probed through MSYS bash so the names reach it unchanged).
@@ -862,9 +910,13 @@ mod tests {
             ("a#b", "a#b"),
             ("a b", "'a b'"),
             ("C:\\nope.txt", "'C:\\nope.txt'"),
-            ("C:/nope.txt", "'C:/nope.txt'"),
+            // GNU 8.32 (CI) prints a drive path plain: `:` is not shell-special.
+            ("C:/nope.txt", "C:/nope.txt"),
             ("a\"b", "'a\"b'"),
             ("a'b", "\"a'b\""),
+            // A colon is not shell-special for GNU; a Windows drive path
+            // stays unquoted (CI GNU 8.32 prints C:/x/nope.txt plain).
+            ("a:b", "a:b"),
             ("a'\"b", r#"'a'\''"b'"#),
             ("aéb中", "aéb中"),
             ("a\tb", r"'a'$'\t''b'"),
@@ -882,6 +934,36 @@ mod tests {
             ("a\"\tb", r#"'a"'$'\t''b'"#),
         ] {
             assert_eq!(quotef(name), shown, "name {name:?}");
+        }
+    }
+
+    /// GNU's `quote()` uses the locale's quotation marks: `‘’` under
+    /// UTF-8, plain `''` under C/POSIX or with no locale set.
+    #[test]
+    fn quote_follows_the_locale() {
+        let cases: [(&str, Option<&str>, bool); 8] = [
+            ("C", None, false),
+            ("POSIX", None, false),
+            ("C.UTF-8", None, true),
+            ("en_US.UTF-8", None, true),
+            ("en_US.utf8", None, true),
+            ("", Some("C"), false),
+            ("", Some("en_US.UTF-8"), true),
+            ("", Some(""), false),
+        ];
+        for (lc_all, lang, curly) in cases {
+            let mut names: Vec<(&str, &str)> = Vec::new();
+            if !lc_all.is_empty() {
+                names.push(("LC_ALL", lc_all));
+            }
+            if let Some(v) = lang
+                && !v.is_empty()
+            {
+                names.push(("LANG", v));
+            }
+            let quoted = with_env(&names, || quote("3"));
+            let want = if curly { "\u{2018}3\u{2019}" } else { "'3'" };
+            assert_eq!(quoted, want, "LC_ALL={lc_all:?} LANG={lang:?}");
         }
     }
 }

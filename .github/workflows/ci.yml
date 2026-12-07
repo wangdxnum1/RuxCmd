@@ -82,3 +82,38 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 7
+
+  difftest:
+    # Round 47: run scripts/difftest-scan.sh against a REAL GNU reference
+    # (Git for Windows ships /usr/bin in the runner image). The same script
+    # classifies the reference by its --version banner, so the scenarios the
+    # local WinuxCmd baseline cannot arbitrate (sort -b whole-line key, GNU
+    # diagnostic wording/quoting, sed 1~0, sort -M -n) are compared for real
+    # here. Any FAIL fails the job; the required status check is set by the
+    # maintainer in repository settings.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          version=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$version" --profile minimal --target x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          key: difftest-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/difftest-scan.sh') }}
+          cache-targets: true
+          cache-workspace-crates: false
+      - name: Build release binaries
+        run: cargo build --workspace --bins --release --target x86_64-pc-windows-msvc --locked
+      - name: GNU differential scan
+        env:
+          RELEASE_DIR: ${{ github.workspace }}/target/x86_64-pc-windows-msvc/release
+        run: |
+          echo "reference: $(/usr/bin/sort --version | head -1)"
+          bash scripts/difftest-scan.sh "$RELEASE_DIR"
