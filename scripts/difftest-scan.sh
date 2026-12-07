@@ -17,12 +17,13 @@ fail=0
 pass=0
 known=0
 lagging=0
+skipped=0
 failed_cases=()
 
 # Exit contract: any failed scenario makes the whole scan fail. Keeping this
 # in finish() lets --self-test exercise the exact same path as a real scan.
 finish() {
-  echo "=== pass=$pass fail=$fail known=$known lagging=$lagging ==="
+  echo "=== pass=$pass fail=$fail known=$known lagging=$lagging skipped=$skipped ==="
   if [ "$fail" -gt 0 ]; then
     printf '%s\n' "${failed_cases[@]}"
     exit 1
@@ -90,6 +91,12 @@ cmp_case() {
   local rux="$1"; shift       # path of RuxCmd binary
   local normalize_sep="${NORMALIZE_PATH_SEP:-0}"
   local g_out r_out g_err r_err g_code r_code
+  # The reference is a bare command name (e.g. "rev"). If the reference tree does
+  # not ship that tool (util-linux `rev` is absent from Git-for-Windows), there is
+  # nothing to compare against: skip with a visible line instead of a false red.
+  if ! command -v "$gnu_cmd" >/dev/null 2>&1; then
+    skipped=$((skipped+1)); echo "SKIP (reference tool missing): $desc ($gnu_cmd)"; return 0
+  fi
   if [ -n "$STDIN_FILE" ]; then
     g_out=$("$gnu_cmd" "$@" < "$STDIN_FILE" 2>/tmp/g.err; echo "XEXIT=$?")
     r_out=$("$rux" "$@" < "$STDIN_FILE" 2>/tmp/r.err; echo "XEXIT=$?")
@@ -106,8 +113,8 @@ cmp_case() {
   # $D is an MSYS path (/tmp/...) for GNU but a native path (C:/.../Temp/...)
   # for RuxCmd. Normalize both to a fixed token so path-bearing output
   # (sort -c diagnostics, head -v headers, wc/md5sum filenames) compares.
-  g_out=$(printf '%s' "$g_out" | sed "s|$D|T|g; s|/tmp/|T|g")
-  r_out=$(printf '%s' "$r_out" | sed "s|$D|T|g; s|C:/[^ ]*Temp/|T|g")
+  g_out=$(printf '%s' "$g_out" | sed "s|$D|T|g; s|/tmp/[^/]*/|T/|g")
+  r_out=$(printf '%s' "$r_out" | sed "s|$D|T|g; s|C:/[^ ]*Temp/.*tmp[^/]*/|T/|g")
   if [ "$normalize_sep" = 1 ]; then
     # Round 46: recursive grep prints '/' on the reference side and '\' on
     # the native Windows side. Fold only the path separator; bytes inside
@@ -133,8 +140,8 @@ cmp_case() {
       { print }
     ')
   fi
-  g_err=$(printf '%s' "$g_err" | sed "s|$D|T|g; s|/tmp/|T|g")
-  r_err=$(printf '%s' "$r_err" | sed "s|$D|T|g; s|C:/[^ ]*Temp/|T|g")
+  g_err=$(printf '%s' "$g_err" | sed "s|$D|T|g; s|/tmp/[^/]*/|T/|g")
+  r_err=$(printf '%s' "$r_err" | sed "s|$D|T|g; s|C:/[^ ]*Temp/.*tmp[^/]*/|T/|g")
   if [ "$g_out" = "$r_out" ] && [ "$g_err" = "$r_err" ]; then
     pass=$((pass+1))
   else
@@ -207,8 +214,8 @@ cmp_sh() {
   local g_out r_out
   g_out=$(bash -c "$g_script" 2>&1; echo "XEXIT=$?")
   r_out=$(bash -c "$r_script" 2>&1; echo "XEXIT=$?")
-  g_out=$(printf '%s' "$g_out" | sed "s|$D|T|g; s|/tmp/|T|g")
-  r_out=$(printf '%s' "$r_out" | sed "s|$D|T|g; s|C:/[^ ]*Temp/|T|g")
+  g_out=$(printf '%s' "$g_out" | sed "s|$D|T|g; s|/tmp/[^/]*/|T/|g")
+  r_out=$(printf '%s' "$r_out" | sed "s|$D|T|g; s|C:/[^ ]*Temp/.*tmp[^/]*/|T/|g")
   if [ "$g_out" = "$r_out" ]; then
     pass=$((pass+1))
   else
@@ -241,10 +248,11 @@ d = sys.argv[1].encode()
 for path in sys.argv[2:]:
     p = bytes(path, 'utf-8')
     b = open(p, 'rb').read()
-    b = b.replace(d, b'T').replace(b'/tmp/', b'T')
+    b = b.replace(d, b'T')
+    b = re.sub(rb'/tmp/[^/]*/', b'T/', b)
     # Rux side may show native C:/.../Temp path
     import re
-    b = re.sub(rb'C:/[^ ]*Temp/', b'T', b)
+    b = re.sub(rb'C:/[^ ]*Temp/.*tmp[^/]*/', b'T/', b)
     open(p, 'wb').write(b)
 PY
   if [ "$g_code" = "$r_code" ] && cmp -s "$g_file" "$r_file" && cmp -s "$D/g.err" "$D/r.err"; then
@@ -294,6 +302,14 @@ if [ "${1:-}" = "--self-test" ] && [ "${2:-}" = "refkind" ]; then
   else
     pass=$((pass+1))
   fi
+  finish
+fi
+
+if [ "${1:-}" = "--self-test" ] && [ "${2:-}" = "skip" ]; then
+  # A missing reference tool must be a visible skip, not a failure.
+  pass=0; fail=0; known=0; lagging=0; skipped=0; failed_cases=()
+  cmp_case "self-test skip" "no-such-reference-tool-xyz" "$R/true.exe"
+  if [ "$skipped" = 1 ] && [ "$fail" = 0 ] && [ "$pass" = 0 ]; then pass=1; skipped=0; else fail=1; failed_cases+=("skip: want skipped=1 fail=0, got skipped=$skipped fail=$fail"); fi
   finish
 fi
 

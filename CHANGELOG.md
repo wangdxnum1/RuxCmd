@@ -4,6 +4,7 @@
 
 - 差分基建:`scripts/difftest-scan.sh` 按参照二进制 `--version` 横幅识别参照类型(`REF_KIND=gnu|winux`,探测失败退出 2),新增 `cmp_gnu_only`:参照为真 GNU 时与 `cmp_case` 完全等价,参照为 WinuxCmd 时两侧仍执行、计入 `lagging` 并只印一行,不再把「参照落后」与「产品差异」混为一谈;汇总行新增 `lagging=N`。
 - 差分基建:7 条 `sort -b` 整行键场景(A 类)与 12 条 GNU 诊断文案/引号场景(B 类:sed 7、join 5)改为 `cmp_gnu_only`;`sed 1~0`、`sort -M -n`、`sort -g -M`(C 类语义分歧)保持 `cmp_case` 并在 GNU 实测前保持失败。本机(WinuxCmd 1.2.1 参照)结果 pass=165 fail=3 known=5 lagging=19,退出码 1。
+- 差分基建:修正临时目录路径归一化——RuxCmd(原生 Windows)与 GNU(经 MSYS `/tmp`)对同一临时目录打印的路径形态不同,此前只剥离到 `Temp/`,残留 `tmp.XXXX/` 基名导致 16 条用例在 CI 真 GNU 参照上假失败;现两侧均剥离到基名。参照树缺少某工具(util-linux `rev` 不在 Git-for-Windows 中)时计 `SKIP` 而非失败,汇总行新增 `skipped=N`;新增 `--self-test skip`。
 - 差分基建:`$1`(发布目录)在启动时解析为绝对路径;此前以相对路径调用时,`cmp_sh` 先 `cd` 进临时目录再执行 `"$R/<tool>.exe"` 会落空,导致 split 两条用例假失败。
 - 差分基建:新增 `--self-test refkind` 与 `--self-test gnuonly` 自测,覆盖参照识别与两种比较分支。
 - CI:新增 `difftest` job(windows-2025),在 runner 自带的真 GNU coreutils 上运行同一扫描脚本;`windows` job 未改动。维护者需在仓库设置中把该 job 设为 required status check。
