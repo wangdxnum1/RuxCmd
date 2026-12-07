@@ -138,3 +138,10 @@
 - 实测计数与 brief 预估不同：brief 预估 pass=167 fail=2 lagging=19，实际 **pass=165 fail=3 known=5 lagging=19**（共 192）。差异来源：原 `sort -b`（s.txt）是第 7 条 A 类而非 pass；C 类为 3 条（`sed 1~0`、`sort -M -n`、`sort -g -M`）而非 2 条。
 - 追加修复（8994884）：`cmp_sh` 先 `cd "$TDIR"` 再执行 `"$R/<tool>.exe"`，`$1` 为相对路径时两条 split 用例会假失败（本机复现 163/5）。已在启动时把 `R` 解析为绝对路径。
 - 未做：推送分支、观察 `difftest` job、required status check（后两者需维护者操作）。
+
+## 执行后记二(2026-12-07,CI 真 GNU 首跑之后)
+
+- 推送后 CI `difftest` job 两次运行:首跑 pass=165 fail=22 lagging=0(16 条为临时目录基名归一化缺口、1 条 `rev` 为参照树缺工具,均已修为 harness 问题);二跑 **pass=181 fail=5 known=5 lagging=0 skipped=1**。
+- 真 GNU 裁定:A 类 7 条与 C 类 3 条**全部通过**,本机 165/3/19 中的 19 条 lagging 与 3 条 fail 均为 WinuxCmd 参照落后,不是产品差异。
+- 剩余 5 条全是 join 引号,拆为两处产品修复:`quote()` 跟随 locale(UTF-8 弯引号 / C 直引号),`quotef` 不再把 `:` 当 shell 特殊字符。对应测试期望已按 GNU 实测改写(crates/join/tests/*.rs 中 28 处 `\xe2\x80\x98..\x99` 字节转义改为直引号,2 处 `C:/nope.txt` 改为不加引号)。
+- 本机仍无法验证 join 修复(参照 WinuxCmd 本身就输出弯引号),以 CI 三跑为准。

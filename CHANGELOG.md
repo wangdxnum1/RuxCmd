@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- join:诊断引号跟随 locale——GNU `quotearg` 在 UTF-8 locale 下用弯引号 `‘’`,在 C/POSIX 下用直引号 `''`;此前无条件输出弯引号,CI 真 GNU(`LC_ALL` 未设)下 4 条用例不一致。
+- join:`quotef` 不再把 `:` 视为 shell 特殊字符——GNU 8.32 对 `C:/x/nope.txt` 原样打印,此前加了外层引号;反斜杠路径仍加引号(`\` 在 GNU 列表中亦为特殊字符)。
+- 差分基建:首次在 CI 真 GNU(coreutils 8.32 / grep 3.0,windows-2025)上运行的结果为 pass=181 fail=5 known=5 lagging=0 skipped=1;A 类 `sort -b` 7 条与 C 类 3 条(`sed 1~0`、`sort -M -n`、`sort -g -M`)在真 GNU 上全部通过——本机 WinuxCmd 参照落后于产品的判断得到证实;5 条 join 引号差异即上述两条修复。
 - 差分基建:`scripts/difftest-scan.sh` 按参照二进制 `--version` 横幅识别参照类型(`REF_KIND=gnu|winux`,探测失败退出 2),新增 `cmp_gnu_only`:参照为真 GNU 时与 `cmp_case` 完全等价,参照为 WinuxCmd 时两侧仍执行、计入 `lagging` 并只印一行,不再把「参照落后」与「产品差异」混为一谈;汇总行新增 `lagging=N`。
 - 差分基建:7 条 `sort -b` 整行键场景(A 类)与 12 条 GNU 诊断文案/引号场景(B 类:sed 7、join 5)改为 `cmp_gnu_only`;`sed 1~0`、`sort -M -n`、`sort -g -M`(C 类语义分歧)保持 `cmp_case` 并在 GNU 实测前保持失败。本机(WinuxCmd 1.2.1 参照)结果 pass=165 fail=3 known=5 lagging=19,退出码 1。
 - 差分基建:修正临时目录路径归一化——RuxCmd(原生 Windows)与 GNU(经 MSYS `/tmp`)对同一临时目录打印的路径形态不同,此前只剥离到 `Temp/`,残留 `tmp.XXXX/` 基名导致 16 条用例在 CI 真 GNU 参照上假失败;现两侧均剥离到基名。参照树缺少某工具(util-linux `rev` 不在 Git-for-Windows 中)时计 `SKIP` 而非失败,汇总行新增 `skipped=N`;新增 `--self-test skip`。
