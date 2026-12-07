@@ -4,6 +4,9 @@
 # Usage: bash scripts/difftest-scan.sh
 set -u
 R=${1:-/c/Users/Tim/Work/my-projects/RuxCmd/target/x86_64-pc-windows-msvc/release}
+# cmp_sh cd's into the temp dir before invoking "$R/<tool>.exe"; a relative R
+# would then dangle. Resolve R to an absolute path once, up front.
+R=$(cd "$R" 2>/dev/null && pwd -P || printf '%s' "$R")
 export R
 export GNU_BIN=/usr/bin
 D=$(mktemp -d 2>/dev/null || echo /tmp/ruxcmd-scan)
