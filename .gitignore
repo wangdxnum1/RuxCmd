@@ -15,3 +15,6 @@ target/
 .test-tmp/
 /CON
 /f
+node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/

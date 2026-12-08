@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 文档站:新增 VitePress 文档站(中英双语导航、侧栏、本地搜索),首页与 `.github/workflows/pages.yml`,`npm run docs:build` 本地通过;GitHub Pages 已启用为 GitHub Actions 来源,站点地址 https://wangdxnum1.github.io/RuxCmd/。
+- 反馈闭环:新增「行为差异」Issue 模板与 `docs/feedback-to-difftest*.md`,把用户反馈对齐到 `scripts/difftest-scan.sh` 的 `cmp_case`/`cmp_gnu_only` 用例字段;纳入 difftest 门禁防回归。
+- 发布校验:`scripts/check-manifests.ps1` 新增 `-ReleaseTag`,从已发布 Release 的 `.zip.sha256` 资产核对清单哈希,抓出「哈希格式合法但停留在旧版本」的断链;接入 `release.yml` 发布后步骤与 `check-manifests.yml` PR 门禁。
 - join:诊断引号跟随 locale——GNU `quotearg` 在 UTF-8 locale 下用弯引号 `‘’`,在 C/POSIX 下用直引号 `''`;此前无条件输出弯引号,CI 真 GNU(`LC_ALL` 未设)下 4 条用例不一致。
 - join:`quotef` 不再把 `:` 视为 shell 特殊字符——GNU 8.32 对 `C:/x/nope.txt` 原样打印,此前加了外层引号;反斜杠路径仍加引号(`\` 在 GNU 列表中亦为特殊字符)。
 - 差分基建:首次在 CI 真 GNU(coreutils 8.32 / grep 3.0,windows-2025)上运行的结果为 pass=181 fail=5 known=5 lagging=0 skipped=1;A 类 `sort -b` 7 条与 C 类 3 条(`sed 1~0`、`sort -M -n`、`sort -g -M`)在真 GNU 上全部通过——本机 WinuxCmd 参照落后于产品的判断得到证实;5 条 join 引号差异即上述两条修复。
@@ -10,7 +13,7 @@
 - 差分基建:修正临时目录路径归一化——RuxCmd(原生 Windows)与 GNU(经 MSYS `/tmp`)对同一临时目录打印的路径形态不同,此前只剥离到 `Temp/`,残留 `tmp.XXXX/` 基名导致 16 条用例在 CI 真 GNU 参照上假失败;现两侧均剥离到基名。参照树缺少某工具(util-linux `rev` 不在 Git-for-Windows 中)时计 `SKIP` 而非失败,汇总行新增 `skipped=N`;新增 `--self-test skip`。
 - 差分基建:`$1`(发布目录)在启动时解析为绝对路径;此前以相对路径调用时,`cmp_sh` 先 `cd` 进临时目录再执行 `"$R/<tool>.exe"` 会落空,导致 split 两条用例假失败。
 - 差分基建:新增 `--self-test refkind` 与 `--self-test gnuonly` 自测,覆盖参照识别与两种比较分支。
-- CI:新增 `difftest` job(windows-2025),在 runner 自带的真 GNU coreutils 上运行同一扫描脚本;`windows` job 未改动。维护者需在仓库设置中把该 job 设为 required status check。
+- CI:新增 `difftest` job(windows-2025),在 runner 自带的真 GNU coreutils 上运行同一扫描脚本;`windows` job 未改动。该 job 已设为 main 分支的 required status check(经 GitHub API,要求 `difftest`、app_id=15368,strict=false,enforce_admins=false)。
 - 文档:补提交 Round 46 设计文档;迭代状态页刷新至 0.5.25。
 
 ## 0.5.25 — GNU 对齐补强与 grep/numfmt 差分覆盖(2026-12-06)

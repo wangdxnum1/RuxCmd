@@ -1,0 +1,76 @@
+name: Behavior difference
+
+description: Report a RuxCmd command whose behavior differs from GNU/Linux — feeds the differential-test suite
+title: '[Behavior difference]: '
+labels: ['difftest-candidate']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template when a command's output, exit code, or file-system effect differs from GNU/Linux. The fields below mirror the `cmp_case` cases in `scripts/difftest-scan.sh`, so a confirmed report can be turned into a regression case directly. Do not report purely missing commands here (use Feature request). Remove any private paths or data.
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, RuxCmd version, and the GNU/Linux reference (e.g. Git for Windows 2.45 / coreutils 9.4, WSL Ubuntu 24.04)
+      placeholder: Windows 11 23H2; RuxCmd 0.5.25; Git for Windows 2.45 (coreutils 9.4)
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: Executable name only, e.g. `sort`, `join`, `grep`
+      placeholder: sort
+    validations:
+      required: true
+
+  - type: textarea
+    id: invocation
+    attributes:
+      label: Exact invocation and input
+      description: Full arguments and minimal input. For multi-command cases, include a short numbered script.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: ruxcmd-result
+    attributes:
+      label: RuxCmd result
+      description: stdout, stderr, exit code, and any file-system changes
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: gnu-result
+    attributes:
+      label: GNU/Linux reference result
+      description: Same invocation on the reference, including stderr and exit code
+      render: text
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Difference category
+      description: Initial guess — it will be verified against the reference before a case is added
+      options:
+        - Output text / formatting
+        - Exit code
+        - Option parsing
+        - File-system effect
+        - Locale / quoting
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Why this matters, frequency, related issues, or whether a workaround exists

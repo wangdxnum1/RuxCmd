@@ -67,9 +67,10 @@ v0.5.5/v0.5.6 的清单 SHA256 断链是本周期最重要的教训：更新脚�
 
 | 动作 | 内容 | 量级 |
 | --- | --- | --- |
-| winget-pkgs 提交 | 将 scripts/packaging/winget 清单提交 microsoft/winget-pkgs 社区仓库，`winget install` 可用 | 半天 + PR 往返 |
-| scoop bucket | 独立清单仓库，用户 `scoop bucket add ruxcmd` | 2 小时 |
-| 文档站 | 现有双语 docs 用 GitHub Pages 发布；发布说明有固定落点 | 半天 |
+| winget-pkgs 提交 | 将 scripts/packaging/winget 清单提交 microsoft/winget-pkgs 社区仓库，`winget install` 可用 | 半天 + PR 往返——**转入长期规划** |
+| scoop bucket | 独立清单仓库，用户 `scoop bucket add ruxcmd` | 2 小时——**转入长期规划** |
+| 文档站 | 现有双语 docs 用 GitHub Pages 发布；发布说明有固定落点 | **v0.6.0 已完成**（VitePress + GitHub Actions） |
+| 行为差异反馈模板 | issue 模板 → difftest `cmp_case`/`cmp_gnu_only` 用例 | **v0.6.0 已完成** |
 | 1.0 信号 | 分发落地 + 缺口冻结后打 1.0，版本号本身成为采用信号 | — |
 
 ### 4.2 发布流程自动化收尾
@@ -78,6 +79,7 @@ v0.5.5/v0.5.6 的清单 SHA256 断链是本周期最重要的教训：更新脚�
 
 - Release 工作流成功后自动运行"下载 .zip.sha256 → 回填清单 → check-manifests → 提交推送"（Post-release sync job）
 - 失败可重入：每个发布版本一条 manifest 提交的惯例已验证可行
+- **v0.6.0 已完成**：`check-manifests.ps1 -ReleaseTag <tag>` 用发布产物里真实的 `.zip.sha256` 核对清单哈希，抓出"哈希格式合法但版本陈旧"的断链；已接入 `release.yml` 发布后步骤与 `check-manifests.yml` PR 门禁。
 
 ### 4.3 质量深化（防守性投入）
 
@@ -107,8 +109,8 @@ v0.5.5/v0.5.6 的清单 SHA256 断链是本周期最重要的教训：更新脚�
 ```
 v0.5.11   文档与进度闭环收口（已完成，无 CLI 变更）
 v0.5.12   发布自动化收尾（4.2）+ 基建整合（4.4）——纯内功版本
-v0.6.0    分发落地（winget PR、scoop bucket、docs 站）——采用版本
-v0.6.x    质量深化按批次推进（difftest 扩面 → 属性测试 → 性能基线）
+v0.6.0    文档站 + 行为差异反馈闭环 + 已发布哈希校验；winget/scoop 转长期规划（采用准备）
+v0.6.x    分发落地（winget PR、scoop bucket）+ 质量深化按批次推进（difftest 扩面 → 属性测试 → 性能基线）
 1.0-rc    缺口冻结 + 全量回归 + 文档定稿
 1.0       承诺冻结：CLI 行为、清单结构、发布产物签名链
 ```
