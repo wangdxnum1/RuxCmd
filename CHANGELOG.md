@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 文档站、反馈闭环与发布哈希校验(2026-12-08)
 
 - 文档站:新增 VitePress 文档站(中英双语导航、侧栏、本地搜索),首页与 `.github/workflows/pages.yml`,`npm run docs:build` 本地通过;GitHub Pages 已启用为 GitHub Actions 来源,站点地址 https://wangdxnum1.github.io/RuxCmd/。
 - 反馈闭环:新增「行为差异」Issue 模板与 `docs/feedback-to-difftest*.md`,把用户反馈对齐到 `scripts/difftest-scan.sh` 的 `cmp_case`/`cmp_gnu_only` 用例字段;纳入 difftest 门禁防回归。

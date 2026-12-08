@@ -10,16 +10,16 @@
 - 逐轮执行记录：[旧台账](../.superpowers/sdd/progress.md)（Round 26–34 覆盖 0.5.2–0.5.10）。
 - 发布基线稳定化的原始设计与计划：[设计](superpowers/specs/2026-11-07-release-baseline-design.md)、[实施计划](superpowers/plans/2026-11-07-release-baseline.md)。
 
-## 当前状态（2026-12-07）
+## 当前状态（2026-12-08）
 
 | 项目 | 值 |
 | --- | --- |
-| 套件版本 | **0.5.25**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
-| 最新发布 | **v0.5.25** 已发布（GNU 对齐补强：join 8.32 选项解析、sed 4.9 脚本解析、sort `-b` 整行键与 `-M`/`-n` 冲突；Round 46 grep 11 + numfmt 8 差分场景） |
+| 套件版本 | **0.6.0**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
+| 最新发布 | **v0.6.0** 已发布（VitePress 双语文档站上线；「行为差异」反馈→difftest 用例闭环；check-manifests `-ReleaseTag` 核对已发布哈希；join 引号 GNU 对齐与差分基建接入 CI 门禁） |
 | 发布自动化 | v0.5.15 引入的发布后清单哈希自动同步步骤已稳定；Release workflow 发布四资产 |
 | 命令 / 包 | 145 个 crate → 142 个独立可执行文件 |
-| 质量 | 全量 Rust 测试 + clippy `-D warnings` + compat-check + check-manifests 全绿；`scripts/difftest-scan.sh` 本机 192 场景：pass=165、fail=3（C 类语义分歧，待 GNU 实测）、known=5、lagging=19（参照非 GNU，仅 CI 真 GNU 可裁定）；自 v0.5.25 起扫描接入 CI（`difftest` job，runner 真 GNU 参照） |
-| 方向 | 稳定性与 GNU 移植准确性为轴；v0.6.0 增补文档站（GitHub Pages）、行为差异反馈闭环、已发布哈希校验，winget/scoop 分发落地转长期规划 |
+| 质量 | 全量 Rust 测试 + clippy `-D warnings` + compat-check + check-manifests 全绿；`scripts/difftest-scan.sh` 本机 192 场景：pass=165、fail=3（C 类语义分歧，待 GNU 实测）、known=5、lagging=19（参照非 GNU，仅 CI 真 GNU 可裁定）；自 v0.5.25 起扫描接入 CI（`difftest` job，runner 真 GNU 参照），v0.6.0 起 `difftest` 成为 main 分支 required status check |
+| 方向 | 稳定性与 GNU 移植准确性为轴；v0.6.0 已增补文档站（GitHub Pages）、行为差异反馈闭环、已发布哈希校验，winget/scoop 分发落地转长期规划 |
 
 当日（2026-11-07）连续发布 **11 个版本**（v0.5.0 → v0.5.10），随后以 0.5.11 收口文档与进度。主要增量均为 GNU 逐字节对齐与基建：
 
@@ -50,7 +50,7 @@
 
 1. **文档与进度闭环**：0.5.11 完成——兼容表过期描述纠偏、本页重写、方向文档纳入索引、历史缺口快照归档。
 2. **v0.5.12 —— 发布自动化收尾**：Release 成功后自动「下载 .zip.sha256 → 回填清单 → check-manifests → 提交推送」；并补上「已发布 asset digest ↔ 清单哈希」的独立比对（当前 check-manifests 只校验哈希格式，结构上抓不到哈希合法但停留在旧版本的事故形态）。基建整合（尺寸后缀/日期/纪元换算统一进 ruxcmd-core）随后按批次推进。
-3. **v0.6.0 —— 文档站与反馈闭环（进行中）**：VitePress 双语文档站（GitHub Pages，站点 https://wangdxnum1.github.io/RuxCmd/）、「行为差异」Issue 模板（反馈直连 difftest 用例）、`check-manifests.ps1 -ReleaseTag` 已发布哈希核对；winget-pkgs PR、公开 scoop bucket 转长期规划，代码签名评估留待 1.0 之前。
+3. **v0.6.0 —— 文档站与反馈闭环（已发布）**：VitePress 双语文档站（GitHub Pages，站点 https://wangdxnum1.github.io/RuxCmd/）、「行为差异」Issue 模板（反馈直连 difftest 用例）、`check-manifests.ps1 -ReleaseTag` 已发布哈希核对；winget-pkgs PR、公开 scoop bucket 转长期规划，代码签名评估留待 1.0 之前。
 4. **1.0 —— 承诺冻结**：需配套机器可校验的 CLI 契约快照（`--help`/退出码/关键输出格式的黄金文件进 Verify），让「冻结」成为门禁而非口头承诺。
 
 未开工部分的执行细节以 roadmap 与逐轮台账为准；本文只记录已发生的事实与当前锚点。

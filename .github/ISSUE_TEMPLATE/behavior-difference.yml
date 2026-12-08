@@ -14,7 +14,7 @@ body:
     attributes:
       label: Environment
       description: Windows version, RuxCmd version, and the GNU/Linux reference (e.g. Git for Windows 2.45 / coreutils 9.4, WSL Ubuntu 24.04)
-      placeholder: Windows 11 23H2; RuxCmd 0.5.25; Git for Windows 2.45 (coreutils 9.4)
+      placeholder: Windows 11 23H2; RuxCmd 0.6.0; Git for Windows 2.45 (coreutils 9.4)
     validations:
       required: true
 

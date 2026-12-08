@@ -92,7 +92,7 @@ foreach ($readme in @('README.md', 'README-zh.md')) {
 # --- published-asset cross-check -------------------------------------------
 if ($ReleaseTag) {
     if ($ReleaseTag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
-        throw "Expected a release tag such as v0.5.25, got '$ReleaseTag'."
+        throw "Expected a release tag such as v0.6.0, got '$ReleaseTag'."
     }
     $version = $ReleaseTag.TrimStart('v')
     $asset = "ruxcmd-$version-x86_64-pc-windows-msvc.zip.sha256"
