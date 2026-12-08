@@ -10,13 +10,19 @@
 #   - the recorded SHA256 is a 64-hex hash (its value can only be validated
 #     against the published release after the Release workflow runs; a
 #     mismatched HASH is what this guards against between versions)
+#   - with -ReleaseTag, the recorded hash must match the .zip.sha256 asset
+#     actually published on that GitHub release (catches "valid hex but
+#     stale version" accidents that format-only checks cannot see)
 #
-# Usage: pwsh -File scripts/check-manifests.ps1 [-ExpectedVersion 0.5.7]
+# Usage: pwsh -File scripts/check-manifests.ps1 [-ExpectedVersion 0.5.7] [-ReleaseTag v0.5.7]
 
 [CmdletBinding()]
 param(
     # Workspace version; defaults to reading Cargo.toml.
-    [string]$ExpectedVersion
+    [string]$ExpectedVersion,
+
+    # A published release tag whose .zip.sha256 asset is the hash authority.
+    [string]$ReleaseTag
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,6 +86,31 @@ foreach ($readme in @('README.md', 'README-zh.md')) {
     $text = Get-Content $readme -Raw
     if ($text -notlike "*$expectedZip*") {
         $failures.Add("$readme download paths do not mention $expectedZip")
+    }
+}
+
+# --- published-asset cross-check -------------------------------------------
+if ($ReleaseTag) {
+    if ($ReleaseTag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+        throw "Expected a release tag such as v0.5.25, got '$ReleaseTag'."
+    }
+    $version = $ReleaseTag.TrimStart('v')
+    $asset = "ruxcmd-$version-x86_64-pc-windows-msvc.zip.sha256"
+    $assetPath = Join-Path ([IO.Path]::GetTempPath()) "check-manifests-$asset"
+    try {
+        gh release download $ReleaseTag --repo $env:GITHUB_REPOSITORY --pattern $asset --output $assetPath --clobber
+        if ($LASTEXITCODE -ne 0) { throw "gh release download failed for $ReleaseTag / $asset." }
+        $published = ((Get-Content $assetPath -TotalCount 1) -split '\s+')[0].Trim().ToLowerInvariant()
+        if ($published -notmatch '^[0-9a-f]{64}$') {
+            throw "Published sidecar $asset has no 64-hex hash."
+        }
+        if ($published -ne $hash) {
+            $failures.Add("manifest hash '$hash' != published $ReleaseTag asset '$published' (stale hash)")
+        } else {
+            Write-Host "Published $ReleaseTag ZIP hash matches the manifests ($published)."
+        }
+    } finally {
+        if (Test-Path -LiteralPath $assetPath) { Remove-Item -LiteralPath $assetPath -Force }
     }
 }
 

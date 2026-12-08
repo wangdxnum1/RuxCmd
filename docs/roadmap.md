@@ -67,9 +67,10 @@ Real NTFS timestamp fields for timestamps, IOCTL_DISK_PERFORMANCE for disk count
 
 | Action | Content | Cost |
 | --- | --- | --- |
-| winget-pkgs submission | Submit the scripts/packaging/winget manifests to the microsoft/winget-pkgs community repo; enables `winget install` | Half a day + PR round-trip |
-| scoop bucket | Separate manifest repo; users `scoop bucket add ruxcmd` | 2 hours |
-| Docs site | Publish the existing bilingual docs via GitHub Pages; a fixed home for release notes | Half a day |
+| winget-pkgs submission | Submit the scripts/packaging/winget manifests to the microsoft/winget-pkgs community repo; enables `winget install` | Half a day + PR round-trip — **deferred to long-term plan** |
+| scoop bucket | Separate manifest repo; users `scoop bucket add ruxcmd` | 2 hours — **deferred to long-term plan** |
+| Docs site | Publish the existing bilingual docs via GitHub Pages; a fixed home for release notes | **Done in v0.6.0** (VitePress + GitHub Actions) |
+| Behavior-difference feedback template | Issue template → difftest `cmp_case`/`cmp_gnu_only` cases | **Done in v0.6.0** |
 | 1.0 signal | After distribution lands and the gap list freezes, tag 1.0 — the version number itself becomes an adoption signal | — |
 
 ### 4.2 Closing the release automation loop
@@ -78,6 +79,7 @@ Mechanize the remaining manual steps:
 
 - After the Release workflow succeeds, run "download .zip.sha256 → sync manifest hashes → check-manifests → commit/push" automatically (a post-release sync job)
 - Re-entrant by design: one manifest commit per released version is already the verified convention
+- **Done in v0.6.0**: `check-manifests.ps1 -ReleaseTag <tag>` cross-checks the committed scoop/winget hash against the `.zip.sha256` asset actually published on the release, wired into `release.yml` after publish and into a PR gate on `check-manifests.yml`.
 
 ### 4.3 Quality deepening (defensive investment)
 
@@ -107,8 +109,8 @@ Three duplicated implementations move into ruxcmd-core — one fix fixes every c
 ```
 v0.5.11   Documentation/progress close-out (done, no CLI changes)
 v0.5.12   Release-automation close-out (4.2) + infrastructure consolidation (4.4) — pure internal quality
-v0.6.0    Distribution lands (winget PR, scoop bucket, docs site) — the adoption release
-v0.6.x    Quality deepening in batches (difftest expansion → property tests → performance baseline)
+v0.6.0    Docs site + behavior-difference feedback loop + published-hash check; winget/scoop deferred to long-term (adoption prep)
+v0.6.x    Distribution lands (winget PR, scoop bucket) + quality deepening in batches (difftest expansion → property tests → performance baseline)
 1.0-rc    Gap freeze + full regression + docs final pass
 1.0       Commitment freeze: CLI behavior, manifest structure, release artifact chain
 ```

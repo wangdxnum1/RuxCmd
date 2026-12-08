@@ -143,3 +143,10 @@ jobs:
             git push origin main
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+        # Cross-check the committed manifests against the checksum sidecar
+        # actually published on the release. This catches "valid hex but
+        # stale version" hashes that the format-only check cannot see.
+      - name: Verify published hashes match manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pwsh -NoProfile -File scripts/check-manifests.ps1 -ReleaseTag $env:RELEASE_TAG
