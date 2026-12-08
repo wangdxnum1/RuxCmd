@@ -8,8 +8,7 @@ export default defineConfig({
   description: 'Linux-style command-line tools for Windows',
   base: '/RuxCmd/',
   head: [['link', { rel: 'icon', href: `${REPO}/favicon.ico` }]],
-  srcDir: 'docs',
-  srcExclude: ['archive/**', 'ps/**', 'superpowers/**'],
+  srcExclude: ['archive/**', 'ps/**', 'superpowers/**', 'command-review-*.md'],
   ignoreDeadLinks: true,
   themeConfig: {
     nav: [
