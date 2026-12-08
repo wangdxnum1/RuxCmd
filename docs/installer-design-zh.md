@@ -70,7 +70,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 
 | 用途 | 取值 |
 | --- | --- |
-| Inno `AppId` | `{06BD23F3-4290-4F15-AEC6-55FD9DC91B9F}`（脚本写作 `{{06BD...}`，首个 `{` 为转义） |
+| Inno `AppId` | `{06BD23F3-4290-4F15-AEC6-55FD9DC91B9F}`（脚本写作 `&#123;&#123;06BD...&#125;`，首个 `{` 为转义） |
 | 卸载键 | `HKCU` 或 `HKLM` 的 `Software\Microsoft\Windows\CurrentVersion\Uninstall\{06BD...}_is1` |
 
 `AppId` 永久不变；它是升级身份，也是 `install.ps1` 互斥检测的依据。Inno 判断“同一应用”要求 `AppId`、安装模式（管理/非管理）、32/64 位模式三者一致——我们的安装模式由 `UsePreviousPrivileges` 沿用旧值，64 位由 `ArchitecturesInstallIn64BitMode=x64compatible` 固定。
