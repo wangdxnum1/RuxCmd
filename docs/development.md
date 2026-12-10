@@ -50,6 +50,17 @@ Scoop and winget sources live in `scripts/packaging/`. `scoop/ruxcmd.json` uses 
 
 `scripts/tests/install-tests.ps1` covers checksum failure before any write, first installation with shims and PATH, idempotence (file timestamps and PATH unchanged), upgrade backup, and uninstall with and without `-RemoveInstallDir`, all in temporary directories.
 
+### Recovering after a release was uploaded
+
+Dispatch `Release` from **main**. It calls `Finalize release` only after publication succeeds. If finalization fails after the assets are live, use **Actions → Finalize release → Run workflow**, choose **main**, and enter the same tag. Do not rerun the packaging workflow to recover an already-published tag. Finalization never uploads or replaces assets. It checks the workspace and manifest versions and download URLs, confirms the published ZIP exists, and reads its checksum sidecar.
+
+- **`verified`**: both hashes on `main` already match the sidecar. No branch or PR is written.
+- **`pending-pr`**: review the linked `release-manifests/<tag>` PR. It should change only the Scoop `hash` and/or winget `InstallerSha256`. Merge it through the usual checks (including `difftest`), then rerun finalization to get `verified`.
+- **`main` moved**: rerun from current `main`. Unrelated changes do not prevent reuse; if the manifest baseline changed, inspect the recovery branch manually. If `main` has moved to a different release version, do not merge the old PR.
+- **Failed**: fix the reported precondition and rerun finalization. If the recovery branch or PR conflicts with the expected change, inspect it manually; the workflow will not overwrite the branch or merge the PR. If only PR creation failed, the retry can reuse the matching branch.
+
+The read-only check uses the workflow token. A recovery PR needs `RELEASE_PAT` with repository contents and pull-request write access so its events can trigger CI; it does not need permission to bypass `main` protections. The PR manifest gate checks local metadata and hash consistency, not the published asset. With read access, `pwsh -NoProfile -File scripts/check-manifests.ps1 -ReleaseTag v0.6.0 -Repository wangdxnum1/RuxCmd` checks the published sidecar without modifying the checkout.
+
 ## Known issues
 
 - Clippy runs with `-D warnings`; warnings fail verification.

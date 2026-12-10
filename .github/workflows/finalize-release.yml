@@ -1,0 +1,74 @@
+name: Finalize release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      RELEASE_PAT:
+        description: Credential for creating a recovery branch and PR that triggers CI
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Already published release tag matching main, for example v0.6.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: finalize-release-main
+  cancel-in-progress: false
+
+jobs:
+  finalize:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Require main
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Run Finalize release from main.' }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: refs/heads/main
+          # A pending recovery commit can have an older main commit as its parent.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published checksum
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname github.com
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $status = ./scripts/finalize-release.ps1 -ReleaseTag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY -VerifyOnly
+          if ($status -cnotin @('verified', 'needs-sync')) { throw "Unexpected verification result: $status" }
+          "status=$status" >> $env:GITHUB_OUTPUT
+          if ($status -ceq 'verified') {
+            $message = 'verified — main matches the published ZIP checksum.'
+            Write-Host $message
+            $message >> $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Create or reuse a manifest PR
+        if: steps.verify.outputs.status == 'needs-sync'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: |
+          if (-not $env:GH_TOKEN) { throw 'Configure RELEASE_PAT to create a recovery branch and PR; the release assets are unchanged.' }
+          # setup-git in the previous step uses the token from this step's environment.
+          $result = @(./scripts/finalize-release.ps1 -ReleaseTag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY)
+          if ($result.Count -eq 1 -and $result[0] -ceq 'verified') {
+            'verified — main matches the published ZIP checksum.' >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($result.Count -eq 2 -and $result[0] -ceq 'pending-pr') {
+            "pending-pr — review and merge $($result[1]) through normal checks, then rerun this workflow." >> $env:GITHUB_STEP_SUMMARY
+          } else { throw "Unexpected finalization result: $result" }
+          $result | Write-Host

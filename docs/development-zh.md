@@ -50,6 +50,17 @@ Scoop 与 winget 源文件位于 `scripts/packaging/`。`scoop/ruxcmd.json` 使�
 
 `scripts/tests/install-tests.ps1` 覆盖：校验失败且不写任何文件、首次安装生成 shim 并追加 PATH、幂等（文件时间戳与 PATH 不变）、升级保留旧版本目录，以及带/不带 `-RemoveInstallDir` 的卸载；全部在临时目录中执行。
 
+### 资产已上传后的恢复
+
+在 **main** 上派发 `Release`。它只在资产发布成功后调用 `Finalize release`。若资产已上线但收尾失败，打开 **Actions → Finalize release → Run workflow**，选择 **main**，输入同一个 tag；不要用打包工作流恢复已发布的 tag。收尾不会上传或替换资产；它核对套件版本、清单版本与下载 URL，确认 ZIP 已发布，再读取对应的校验文件。
+
+- **`verified`**：`main` 上的两份哈希已与校验文件一致，不写分支或 PR。
+- **`pending-pr`**：检查链接中的 `release-manifests/<tag>` PR，只应更改 Scoop `hash`、winget `InstallerSha256` 中需要更新的字段。走常规门禁（包括 `difftest`）合并后，再跑收尾确认 `verified`。
+- **`main` 已前进**：从最新 `main` 重跑。无关改动不妨碍复用；如果清单基线已变，先人工检查恢复分支。如果 `main` 已进入另一发布版本，不要合并旧 PR。
+- **失败**：修正报出的前置条件，再重跑收尾。恢复分支或 PR 不符合预期时须人工检查，工作流不会覆盖分支或合并 PR；若只是开 PR 失败，重跑可复用匹配的恢复分支。
+
+只读校验使用工作流 token。开恢复 PR 需要配置拥有仓库内容和 PR 写权限的 `RELEASE_PAT`，使事件能触发 CI；不需要绕过 `main` 分支保护的权限。PR 清单门禁只查本地元数据及哈希一致性，不读线上资产。有读取权限时，可用 `pwsh -NoProfile -File scripts/check-manifests.ps1 -ReleaseTag v0.6.0 -Repository wangdxnum1/RuxCmd` 只读比对已发布的校验文件。
+
 ## 当前已知问题
 
 - Clippy 使用 `-D warnings`，warning 会使验证失败。

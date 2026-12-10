@@ -45,7 +45,7 @@ Institutionalize it: **before claiming "X is unsupported", run the reference too
 
 The v0.5.5/v0.5.6 manifest SHA256 chain break is the cycle's defining lesson: an update script failed, the failure was misread as success, and two releases shipped with a stale hash — checksum-verified installs necessarily failed, and no gate shouted.
 
-The countermeasure is in place (check-manifests in Verify, mandatory post-release .zip.sha256 download and sync), but the principle deserves recording: **any step that "a human promises to do" must eventually become a gate that "the machine refuses to skip."** Remaining manual steps in the release flow (4.2) all get this treatment.
+Verify now runs the structural manifest check, but that alone cannot establish what was published. The lesson: **automate checks that should never be skipped, and distinguish "assets uploaded" from "manifests verified."** Section 4.2 covers the separate release check.
 
 ### 3.3 Gap lists must be probed
 
@@ -75,11 +75,9 @@ Real NTFS timestamp fields for timestamps, IOCTL_DISK_PERFORMANCE for disk count
 
 ### 4.2 Closing the release automation loop
 
-Mechanize the remaining manual steps:
-
-- After the Release workflow succeeds, run "download .zip.sha256 → sync manifest hashes → check-manifests → commit/push" automatically (a post-release sync job)
-- Re-entrant by design: one manifest commit per released version is already the verified convention
-- **Done in v0.6.0**: `check-manifests.ps1 -ReleaseTag <tag>` cross-checks the committed scoop/winget hash against the `.zip.sha256` asset actually published on the release, wired into `release.yml` after publish and into a PR gate on `check-manifests.yml`.
+- **v0.6.0:** all four release assets are live, and the published ZIP digest, checksum sidecar and manifest hashes were matched manually. The [release run](https://github.com/wangdxnum1/RuxCmd/actions/runs/48002100230) failed at manifest sync after upload and skipped the final verification.
+- **Independent finalization:** after upload, `Release` calls `Finalize release`. Maintainers can also rerun it from `main` with the same tag, without repackaging. It reports `verified` if both hashes match, or creates/reuses a hash-only PR and reports `pending-pr`. Merge through the usual checks, then rerun. See the [recovery guide](development.md#recovering-after-a-release-was-uploaded).
+- **Separate checks:** Verify and the manifest PR gate check local structure and hash consistency; `-ReleaseTag` or finalization checks the published ZIP sidecar. Full GitHub Actions acceptance of the new workflow is still pending.
 
 ### 4.3 Quality deepening (defensive investment)
 
@@ -90,11 +88,11 @@ Mechanize the remaining manual steps:
 
 ### 4.4 Infrastructure consolidation (debt)
 
-Three duplicated implementations move into ruxcmd-core — one fix fixes every consumer:
+Shared code in `ruxcmd-core` already covers these pieces; command-specific syntax and formats are not all interchangeable:
 
-- **Size-suffix parsing**: du / truncate / dd each carry their own K=1024/KB=1000 table
-- **Date-time parsing**: touch / find each carry one (find's relative-date grammar should flow back to touch `-d`)
-- **Epoch conversion**: zip / touch / timefmt hold three DOS↔Unix conversions
+- **Size suffixes:** `du` and `truncate` use the common suffix table; `dd` uses the shared `dd`-specific table.
+- **Relative dates:** `touch -d` uses `timefmt` for parsing and applying its GNU subset. `find` keeps its own grammar but also uses `timefmt` to apply shifts.
+- **Epoch conversion:** `zip` and `find` share civil-date arithmetic in `timefmt`; `touch` reuses the Unix-to-FILETIME offset and keeps its Windows-specific conversion.
 
 ## 5. Non-goals
 
