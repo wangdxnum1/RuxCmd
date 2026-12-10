@@ -478,22 +478,15 @@ cmp_case "grep46 -B context"          grep "$BIN/grep.exe" -B1 alpha "$D/r46-ctx
 cmp_case "grep46 -n -C contexts"      grep "$BIN/grep.exe" -n -C1 alpha "$D/r46-ctx.txt"
 NORMALIZE_PATH_SEP=1 cmp_case "grep46 -r --exclude-dir" grep "$BIN/grep.exe" -r --exclude-dir=exc hit "$D/r46-tree"
 
-# numfmt: feed from stdin (file-input behaviour differs in WinuxCmd 1.2.1 and
-# is outside this round's CSV scope). Bytes, including padding spaces, are
-# compared verbatim by cmp_case; exit codes are compared too. Reference is
-# WinuxCmd 1.2.1 here, NOT GNU: these are deliberately recorded as EXPECTED
-# differences where WinuxCmd and RuxCmd disagree. Do not change RuxCmd to
-# match WinuxCmd without a GNU measurement plus a failing Rust test.
-STDIN_FILE="$D/r46-csv.csv"; known_diff "numfmt46 csv header/trailing delims (WinuxCmd known diff)" numfmt "$BIN/numfmt.exe" -d, --field=2 --header=1 --from=auto --to=si; STDIN_FILE=""
+# numfmt: feed from stdin. GNU-only cases gate stdout (including padding and
+# final newlines), stderr and exit status. WinuxCmd is informational for them.
+STDIN_FILE="$D/r46-csv.csv"; cmp_gnu_only "numfmt46 csv header/trailing delims" numfmt "$BIN/numfmt.exe" -d, --field=2 --header=1 --from=auto --to=si; STDIN_FILE=""
 STDIN_FILE="$D/r46-csv-clean.csv"; cmp_case "numfmt46 csv clean" numfmt "$BIN/numfmt.exe" -d, --field=2 --header=1 --from=auto --to=si; STDIN_FILE=""
 STDIN_FILE="$D/n.txt"; cmp_case "numfmt46 units+suffix" numfmt "$BIN/numfmt.exe" --from-unit=1024 --to-unit=512 --suffix=B; STDIN_FILE=""
-# Known WinuxCmd differences: WinuxCmd keeps one fractional digit on decimal
-# conversion and its padding is the reverse of RuxCmd's GNU-8.32 behaviour.
-# RuxCmd's numbers/padding match GNU 8.32 semantics; WinuxCmd is wrong here.
-STDIN_FILE="$D/r46-round.txt"; known_diff "numfmt46 round up (WinuxCmd known diff)" numfmt "$BIN/numfmt.exe" --round=up --to-unit=1000 --suffix=B; STDIN_FILE=""
-STDIN_FILE="$D/r46-round.txt"; known_diff "numfmt46 round down (WinuxCmd known diff)" numfmt "$BIN/numfmt.exe" --round=down --to-unit=1000 --suffix=B; STDIN_FILE=""
-STDIN_FILE="$D/n.txt"; known_diff "numfmt46 padding + (WinuxCmd known diff)" numfmt "$BIN/numfmt.exe" --padding=8; STDIN_FILE=""
-STDIN_FILE="$D/n.txt"; known_diff "numfmt46 padding - (WinuxCmd known diff)" numfmt "$BIN/numfmt.exe" --padding=-8; STDIN_FILE=""
+STDIN_FILE="$D/r46-round.txt"; cmp_gnu_only "numfmt46 round up" numfmt "$BIN/numfmt.exe" --round=up --to-unit=1000 --suffix=B; STDIN_FILE=""
+STDIN_FILE="$D/r46-round.txt"; cmp_gnu_only "numfmt46 round down" numfmt "$BIN/numfmt.exe" --round=down --to-unit=1000 --suffix=B; STDIN_FILE=""
+STDIN_FILE="$D/n.txt"; cmp_gnu_only "numfmt46 padding +" numfmt "$BIN/numfmt.exe" --padding=8; STDIN_FILE=""
+STDIN_FILE="$D/n.txt"; cmp_gnu_only "numfmt46 padding -" numfmt "$BIN/numfmt.exe" --padding=-8; STDIN_FILE=""
 # Locale diagnostic only: record LC_ALL/version; do NOT treat WinuxCmd output
 # as a GNU conclusion. The case still compares local regression behaviour.
 STDIN_FILE="$D/n.txt"; LC_ALL=C cmp_case "numfmt46 grouping LC_ALL=C" numfmt "$BIN/numfmt.exe" --grouping; STDIN_FILE=""

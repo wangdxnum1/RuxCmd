@@ -4,78 +4,66 @@ use clap::Parser;
 use cli::{From, Round, To};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-
-use std::cell::Cell;
+use std::process::ExitCode;
 
 const SI_SUFFIXES: [char; 8] = [' ', 'K', 'M', 'G', 'T', 'P', 'E', 'Z'];
 const IEC_SUFFIXES: [char; 8] = SI_SUFFIXES;
 
-fn main() {
+fn main() -> ExitCode {
     let args = cli::Args::parse();
 
     if args.version {
         println!("numfmt 0.1.0");
-        return;
+        return ExitCode::SUCCESS;
     }
 
     let suffix = args.suffix_opt.clone().unwrap_or_default();
     let is_file = !args.rest.is_empty() && std::path::Path::new(&args.rest[0]).exists();
     let delimiter = args.delimiter.clone();
-    let exit_code = Cell::new(0i32);
+    let mut exit_code = ExitCode::SUCCESS;
 
-    let process = |line: &str, is_header: bool| {
+    let process = |line: &str, is_header: bool| -> Result<(), ()> {
+        let mut out = std::io::stdout().lock();
         if is_header {
-            let stdout = std::io::stdout();
-            let mut out = stdout.lock();
-            let _ = writeln!(out, "{}", line);
-            return;
+            let _ = writeln!(out, "{line}");
+            return Ok(());
         }
         let (pieces, separators) = split_fields(line, delimiter.as_deref());
         let fidx = args.field.saturating_sub(1);
-        if pieces.is_empty() || fidx >= pieces.len() {
-            let stdout = std::io::stdout();
-            let mut out = stdout.lock();
-            let _ = writeln!(out, "{}", line);
-            return;
+        if fidx >= pieces.len() {
+            let _ = writeln!(out, "{line}");
+            return Ok(());
         }
-        let token = pieces[fidx].trim();
-        let value = match parse_numeric(token, args.from, args.from_unit, &suffix) {
-            Some(v) => v,
-            None => {
-                eprintln!("numfmt: invalid number '{}'", token);
-                exit_code.set(1);
-                let stdout = std::io::stdout();
-                let mut out = stdout.lock();
-                let _ = writeln!(out, "{}", line);
-                return;
-            }
-        };
-        let formatted = format_numeric(
-            value,
-            args.to,
-            args.to_unit,
-            args.round,
-            &suffix,
-            args.grouping,
-        );
-        // Rebuild the line with the original separators: whitespace mode
-        // folds runs into a single space (like GNU numfmt), while an
-        // explicit -d keeps the delimiter characters verbatim.
+        // Rebuild with the selected separator behavior. On conversion
+        // failure, keep only the fields and separators before the bad field.
         let mut joined = String::new();
         for (i, piece) in pieces.iter().enumerate() {
             if i > 0 {
                 joined.push_str(separators[i - 1]);
             }
-            if i == fidx {
-                joined.push_str(&formatted);
-            } else {
+            if i != fidx {
                 joined.push_str(piece);
+                continue;
             }
+            let token = piece.trim();
+            let Some(value) = parse_numeric(token, args.from, args.from_unit, &suffix) else {
+                let _ = write!(out, "{joined}");
+                let _ = out.flush();
+                eprintln!("numfmt: invalid number: '{token}'");
+                return Err(());
+            };
+            let formatted = format_numeric(
+                value,
+                args.to,
+                args.to_unit,
+                args.round,
+                &suffix,
+                args.grouping,
+            );
+            joined.push_str(&apply_padding(&formatted, args.padding));
         }
-        let padded = apply_padding(&joined, args.padding);
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
-        let _ = writeln!(out, "{}", padded);
+        let _ = writeln!(out, "{joined}");
+        Ok(())
     };
 
     if args.rest.is_empty() || !is_file {
@@ -84,16 +72,22 @@ fn main() {
             let stdin = std::io::stdin();
             for (i, line) in BufReader::new(stdin.lock()).lines().enumerate() {
                 match line {
-                    Ok(l) => process(&l, i < args.header),
+                    Ok(l) => {
+                        if process(&l, i < args.header).is_err() {
+                            return ExitCode::from(2);
+                        }
+                    }
                     Err(e) => {
                         eprintln!("numfmt: stdin: {}", e);
-                        exit_code.set(1);
+                        exit_code = ExitCode::FAILURE;
                     }
                 }
             }
         } else {
             for (i, n) in numbers.iter().enumerate() {
-                process(n, i < args.header);
+                if process(n, i < args.header).is_err() {
+                    return ExitCode::from(2);
+                }
             }
         }
     } else {
@@ -102,22 +96,26 @@ fn main() {
             Ok(f) => {
                 for (i, line) in BufReader::new(f).lines().enumerate() {
                     match line {
-                        Ok(l) => process(&l, i < args.header),
+                        Ok(l) => {
+                            if process(&l, i < args.header).is_err() {
+                                return ExitCode::from(2);
+                            }
+                        }
                         Err(e) => {
                             eprintln!("numfmt: {}: {}", fname, e);
-                            exit_code.set(1);
+                            exit_code = ExitCode::FAILURE;
                         }
                     }
                 }
             }
             Err(e) => {
                 eprintln!("numfmt: {}: {}", fname, e);
-                exit_code.set(1);
+                exit_code = ExitCode::FAILURE;
             }
         }
     }
 
-    std::process::exit(exit_code.get());
+    exit_code
 }
 
 /// Split a line into fields plus the separator text between them.
@@ -185,13 +183,15 @@ fn slice_from_chars<'a>(src: &'a str, chars: &[char], s: usize, e: usize) -> &'a
     &src[byte_s..byte_e.min(src.len())]
 }
 
-fn parse_numeric(s: &str, from: From, from_unit: f64, suffix: &str) -> Option<f64> {
+struct ParsedNumber {
+    value: f64,
+    decimals: usize,
+}
+
+fn parse_numeric(s: &str, from: From, from_unit: f64, suffix: &str) -> Option<ParsedNumber> {
     let s = s.strip_suffix(suffix).unwrap_or(s);
     let (mult, rest) = match from {
-        From::None => match s.parse::<f64>() {
-            Ok(v) => return Some(v * from_unit),
-            Err(_) => return None,
-        },
+        From::None => (1.0, s),
         // GNU auto semantics: "1K" = 1000 but "1Ki" = 1024 — only a trailing
         // 'i' selects the binary base.
         From::Auto => {
@@ -203,7 +203,18 @@ fn parse_numeric(s: &str, from: From, from_unit: f64, suffix: &str) -> Option<f6
         From::IecI => parse_suffix(s, true),
     };
     let v: f64 = rest.parse().ok()?;
-    Some(v * mult * from_unit)
+    let decimals = if rest.len() == s.len() {
+        let mantissa = rest.split(['e', 'E']).next().unwrap_or(rest);
+        mantissa
+            .split_once('.')
+            .map_or(0, |(_, digits)| digits.len())
+    } else {
+        0
+    };
+    Some(ParsedNumber {
+        value: v * mult * from_unit,
+        decimals,
+    })
 }
 
 fn parse_suffix(s: &str, binary: bool) -> (f64, &str) {
@@ -237,14 +248,14 @@ fn parse_suffix(s: &str, binary: bool) -> (f64, &str) {
 }
 
 fn format_numeric(
-    v: f64,
+    number: ParsedNumber,
     to: To,
     to_unit: f64,
     rnd: Round,
     suffix: &str,
     grouping: bool,
 ) -> String {
-    let value = v / to_unit;
+    let value = number.value / to_unit;
     let base: f64 = match to {
         To::Si => 1000.0,
         To::Iec | To::IecI => 1024.0,
@@ -256,7 +267,18 @@ fn format_numeric(
             }
         }
         To::None => {
-            return format_plain(value, grouping, 0, rnd, suffix);
+            let decimals = number.decimals;
+            let factor = 10f64.powi(decimals.min(309) as i32);
+            let scaled = value * factor;
+            // Do not move a value already on the requested decimal grid
+            // (e.g. 0.58) by one unit because multiplication rounded it.
+            // If scaling overflows, format the original finite value.
+            let rounded = if !scaled.is_finite() || scaled.round() / factor == value {
+                value
+            } else {
+                apply_round(scaled, rnd) / factor
+            };
+            return format_plain(rounded, grouping, decimals, suffix);
         }
     };
     let mut idx = 0usize;
@@ -277,17 +299,14 @@ fn format_numeric(
         format!("{}{}", ch, ieci)
     };
     let precision = if idx == 0 { 0 } else { 1 };
-    let num_str = format_plain(n, grouping, precision, rnd, "");
+    let factor = if idx == 0 { 1.0 } else { 10.0 };
+    let rounded = apply_round(n * factor, rnd) / factor;
+    let num_str = format_plain(rounded, grouping, precision, "");
     format!("{}{}{}", num_str, s, suffix)
 }
 
-fn format_plain(v: f64, grouping: bool, decimals: usize, rnd: Round, suffix: &str) -> String {
-    let rounded = apply_round(v, rnd, decimals);
-    let mut out = if decimals == 0 {
-        format!("{:.0}", rounded)
-    } else {
-        format!("{:.*}", decimals, rounded)
-    };
+fn format_plain(rounded: f64, grouping: bool, decimals: usize, suffix: &str) -> String {
+    let mut out = format!("{rounded:.decimals$}");
     if grouping {
         out = add_grouping(&out);
     }
@@ -295,10 +314,8 @@ fn format_plain(v: f64, grouping: bool, decimals: usize, rnd: Round, suffix: &st
     out
 }
 
-fn apply_round(v: f64, r: Round, decimals: usize) -> f64 {
-    let fact = 10f64.powi(decimals as i32);
-    let scaled = v * fact;
-    let done = match r {
+fn apply_round(scaled: f64, r: Round) -> f64 {
+    match r {
         Round::Up => scaled.ceil(),
         Round::Down => scaled.floor(),
         Round::FromZero => {
@@ -310,8 +327,7 @@ fn apply_round(v: f64, r: Round, decimals: usize) -> f64 {
         }
         Round::TowardsZero => scaled.trunc(),
         Round::Nearest => scaled.round(),
-    };
-    done / fact
+    }
 }
 
 fn add_grouping(s: &str) -> String {
@@ -349,8 +365,8 @@ fn apply_padding(s: &str, padding: isize) -> String {
     }
     let pad = " ".repeat(n - s.len());
     if padding > 0 {
-        format!("{}{}", s, pad)
+        format!("{pad}{s}")
     } else {
-        format!("{}{}", pad, s)
+        format!("{s}{pad}")
     }
 }
