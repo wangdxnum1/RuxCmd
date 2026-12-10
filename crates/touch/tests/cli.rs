@@ -4,6 +4,16 @@ use std::time::SystemTime;
 
 // --- -d relative dates (GNU parse_datetime subset) ---------------------------
 
+#[test]
+fn help_describes_supported_relative_dates() {
+    let output = cargo_bin_cmd!("touch").arg("--help").output().unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("yesterday"), "{help}");
+    assert!(help.contains("ago"), "{help}");
+    assert!(!help.contains("are not supported"), "{help}");
+}
+
 /// -d "1 hour ago" sets mtime one hour in the past.
 #[test]
 fn date_relative_one_hour_ago() {

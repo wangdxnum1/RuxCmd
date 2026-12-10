@@ -208,7 +208,9 @@ throw 'Compatibility gate confirmed; controlled failure.'
             'param([string]$BinDir, [switch]$DebugBuild)' | Set-Content -LiteralPath (Join-Path $fixture "scripts/$name") -Encoding utf8NoBOM
         }
         [IO.Directory]::CreateDirectory((Join-Path $fixture 'scripts/tests')) | Out-Null
-        '# controlled no-op' | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/version-resource-tests.ps1') -Encoding utf8NoBOM
+        foreach ($name in @('manifest-sync-tests.ps1', 'finalize-release-tests.ps1', 'version-resource-tests.ps1')) {
+            '# controlled no-op' | Set-Content -LiteralPath (Join-Path $fixture "scripts/tests/$name") -Encoding utf8NoBOM
+        }
         "throw 'Package reached before file batch gate.'" | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/package-tests.ps1') -Encoding utf8NoBOM
         @'
 param([string]$BinDir)
@@ -236,7 +238,9 @@ if (-not $BinDir.EndsWith('debug')) { throw 'Compatibility did not receive Debug
 param([string]$BinDir)
 if (-not $BinDir.EndsWith('debug')) { throw 'File batch scenario did not receive Debug artifacts.' }
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/file-batch-tests.ps1') -Encoding utf8NoBOM
-        '# controlled no-op' | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/version-resource-tests.ps1') -Encoding utf8NoBOM
+        foreach ($name in @('manifest-sync-tests.ps1', 'finalize-release-tests.ps1', 'version-resource-tests.ps1')) {
+            '# controlled no-op' | Set-Content -LiteralPath (Join-Path $fixture "scripts/tests/$name") -Encoding utf8NoBOM
+        }
         @'
 param([string]$BinDir, [switch]$DebugBuild)
 if (-not $DebugBuild -or -not $BinDir.EndsWith('debug')) { throw 'Debug package configuration was not forwarded.' }

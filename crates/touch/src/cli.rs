@@ -8,7 +8,7 @@ use std::path::PathBuf;
     version,
     about,
     disable_version_flag = true,
-    after_help = "-d/--date supports only @SECONDS and 'YYYY-MM-DD[THH:MM[:SS]]' or\n'YYYY-MM-DD HH:MM[:SS]' (local time); relative date expressions such as\n'1 day ago' are not supported and fail with `invalid date format`."
+    after_help = "-d/--date accepts integer @SECONDS, 'YYYY-MM-DD[THH:MM[:SS]]' or\n'YYYY-MM-DD HH:MM[:SS]' (local time), and a subset of relative dates:\n'now', 'yesterday', 'tomorrow', or 'N unit(s) [ago]' (e.g. '1 hour ago').\nN is a nonnegative integer, 'a' or 'an'. Units: second (sec), minute (min),\nhour, day, week, fortnight, month (mon), year."
 )]
 pub struct Args {
     /// Do not create any files
@@ -31,7 +31,7 @@ pub struct Args {
     #[arg(short = 't', value_name = "STAMP")]
     pub stamp: Option<String>,
 
-    /// Use @SECONDS or an ISO date/time (local time) instead of the current time
+    /// Use an epoch, local date/time, or supported relative date
     #[arg(short = 'd', long = "date", value_name = "DATE")]
     pub date: Option<String>,
 

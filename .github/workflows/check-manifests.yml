@@ -6,6 +6,7 @@ on:
     paths:
       - 'scripts/packaging/**'
       - 'scripts/check-manifests.ps1'
+      - 'scripts/manifest-helpers.ps1'
       - 'Cargo.toml'
       - '.github/workflows/check-manifests.yml'
   workflow_dispatch:
