@@ -87,6 +87,7 @@ try {
         & (Join-Path $PSScriptRoot 'smoke-test.ps1') -BinDir $binaryDirectory
         & (Join-Path $PSScriptRoot 'verify-behavior.ps1') -BinDir $binaryDirectory
         & (Join-Path $PSScriptRoot 'tests/file-batch-tests.ps1') -BinDir $binaryDirectory
+        & (Join-Path $PSScriptRoot 'tests/powershell-pipeline-tests.ps1') -BinDir $binaryDirectory
         & (Join-Path $PSScriptRoot 'tests/version-resource-tests.ps1')
         & (Join-Path $PSScriptRoot 'tests/package-tests.ps1') -BinDir $binaryDirectory -DebugBuild:($Configuration -eq 'Debug')
         & (Join-Path $PSScriptRoot 'tests/entrypoint-tests.ps1')
