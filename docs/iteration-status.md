@@ -10,15 +10,15 @@
 - 逐轮执行记录：[旧台账](../.superpowers/sdd/progress.md)（Round 26–34 覆盖 0.5.2–0.5.10）。
 - 发布基线稳定化的原始设计与计划：[设计](superpowers/specs/2026-11-07-release-baseline-design.md)、[实施计划](superpowers/plans/2026-11-07-release-baseline.md)。
 
-## 当前状态（2026-12-09）
+## 当前状态（2026-12-11）
 
 | 项目 | 值 |
 | --- | --- |
 | 套件版本 | **0.6.0**（[Cargo.toml](../Cargo.toml) `workspace.metadata.ruxcmd.version`） |
 | 最新发布 | **v0.6.0** 已发布（VitePress 双语文档站上线；「行为差异」反馈→difftest 用例闭环；check-manifests `-ReleaseTag` 核对已发布哈希；join 引号 GNU 对齐与差分基建接入 CI 门禁） |
-| 发布自动化 | [v0.6.0](https://github.com/wangdxnum1/RuxCmd/releases/tag/v0.6.0) 四项资产已上线，ZIP 摘要、校验文件与仓库清单已人工核对一致。该版 [Release 运行](https://github.com/wangdxnum1/RuxCmd/actions/runs/48002100230) 上传成功，但清单同步失败、末尾校验跳过；独立收尾流程的完整远端验收待做。 |
+| 发布自动化 | [v0.6.0](https://github.com/wangdxnum1/RuxCmd/releases/tag/v0.6.0) 四项资产已上线。该版 [Release 运行](https://github.com/wangdxnum1/RuxCmd/actions/runs/48002100230) 上传成功，但清单同步失败、末尾校验跳过；随后在 `main` 上手动运行独立收尾两次（[第一次](https://github.com/wangdxnum1/RuxCmd/actions/runs/48467508721)、[第二次](https://github.com/wangdxnum1/RuxCmd/actions/runs/48467793859)），均返回 `verified`，未创建恢复分支或 PR，`main`、tag 与发布资产保持不变。`pending-pr` 写入路径仍待预发布验收。 |
 | 命令 / 包 | 145 个 crate → 142 个独立可执行文件 |
-| 质量 | 全量 Rust 测试 + clippy `-D warnings` + compat-check + check-manifests 全绿；`scripts/difftest-scan.sh` 本机 192 场景：pass=165、fail=3（C 类语义分歧，待 GNU 实测）、known=5、lagging=19（参照非 GNU，仅 CI 真 GNU 可裁定）；自 v0.5.25 起扫描接入 CI（`difftest` job，runner 真 GNU 参照），v0.6.0 起 `difftest` 成为 main 分支 required status check |
+| 质量 | [合并后 main CI](https://github.com/wangdxnum1/RuxCmd/actions/runs/48545188542) 的 Windows Verify 和 `difftest` 均通过；[PR #5](https://github.com/wangdxnum1/RuxCmd/pull/5) 将 5 条 `numfmt` 差异纳入 GNU 严格门禁，[GNU coreutils 8.32 差分](https://github.com/wangdxnum1/RuxCmd/actions/runs/48538985800/job/149125797540) 为 `pass=191 fail=0 known=0 lagging=0 skipped=1`。`difftest` 自 v0.6.0 起是 `main` 的必过检查。 |
 | 方向 | 稳定性与 GNU 移植准确性为轴；v0.6.0 已增补文档站（GitHub Pages）、行为差异反馈闭环、已发布哈希校验，winget/scoop 分发落地转长期规划 |
 
 当日（2026-11-07）连续发布 **11 个版本**（v0.5.0 → v0.5.10），随后以 0.5.11 收口文档与进度。主要增量均为 GNU 逐字节对齐与基建：
@@ -49,7 +49,7 @@
 来自 [roadmap-zh.md](roadmap-zh.md) 的取舍：**分发是乘数，不是继续堆功能**；winget/scoop 提交按维护者决定转长期规划。
 
 1. **文档与进度闭环**：0.5.11 完成——兼容表过期描述纠偏、本页重写、方向文档纳入索引、历史缺口快照归档。
-2. **下一轮 —— 发布收尾与上传解耦**：`Release` 上传成功后交给 `Finalize release`，也可用同一个已发布 tag 单独重跑。两份哈希已匹配则返回 `verified`，否则提出只改哈希的恢复 PR，走现有门禁合并；工作流不直接推 `main`。PR 的清单门禁查本地结构和哈希一致性，收尾才比对线上 ZIP 的校验文件。下一次预发布验证自动调用、恢复 PR 和合并后重跑，操作见[开发指南](development-zh.md#资产已上传后的恢复)。
+2. **发布收尾与上传解耦（只读路径已验收）**：`Release` 上传后自动调用 `Finalize release`，也可针对同一个已发布 tag 手动重跑。哈希已匹配则返回 `verified`，否则提出只改哈希的恢复 PR（`pending-pr`），交由现有门禁合并；工作流不直接推 `main`。下一次获准预发布时，再验证自动调用、恢复 PR 及合并后重跑。操作见[开发指南](development-zh.md#资产已上传后的恢复)。
 3. **v0.6.0 —— 文档站与反馈闭环（已发布）**：VitePress 双语文档站（GitHub Pages，站点 https://wangdxnum1.github.io/RuxCmd/）、「行为差异」Issue 模板（反馈直连 difftest 用例）、`check-manifests.ps1 -ReleaseTag` 已发布哈希核对；winget-pkgs PR、公开 scoop bucket 转长期规划，代码签名评估留待 1.0 之前。
 4. **1.0 —— 承诺冻结**：需配套机器可校验的 CLI 契约快照（`--help`/退出码/关键输出格式的黄金文件进 Verify），让「冻结」成为门禁而非口头承诺。
 
