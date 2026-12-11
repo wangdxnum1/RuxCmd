@@ -238,6 +238,13 @@ if (-not $BinDir.EndsWith('debug')) { throw 'Compatibility did not receive Debug
 param([string]$BinDir)
 if (-not $BinDir.EndsWith('debug')) { throw 'File batch scenario did not receive Debug artifacts.' }
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/file-batch-tests.ps1') -Encoding utf8NoBOM
+        @'
+param([Parameter(Mandatory)][string]$BinDir)
+if (-not $BinDir.EndsWith('debug') -or -not (Test-Path -LiteralPath (Join-Path $BinDir 'fixture-command.exe') -PathType Leaf)) {
+    throw 'PowerShell pipeline scenario did not receive built Debug artifacts.'
+}
+Write-Output 'PowerShell pipeline received built Debug artifacts.'
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/powershell-pipeline-tests.ps1') -Encoding utf8NoBOM
         foreach ($name in @('manifest-sync-tests.ps1', 'finalize-release-tests.ps1', 'version-resource-tests.ps1')) {
             '# controlled no-op' | Set-Content -LiteralPath (Join-Path $fixture "scripts/tests/$name") -Encoding utf8NoBOM
         }
@@ -248,6 +255,7 @@ throw 'Debug package flags confirmed; controlled failure.'
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'scripts/tests/package-tests.ps1') -Encoding utf8NoBOM
         $result = Invoke-ToolProcess $pwsh @('-NoProfile', '-File', $build, '-Task', 'Verify', '-Configuration', 'Debug', '-Offline') -TimeoutSeconds 120
         Assert-EntryProcess $result 1 'Debug package flags confirmed; controlled failure'
+        if ($result.Output -notmatch 'PowerShell pipeline received built Debug artifacts') { throw 'Verify skipped the PowerShell pipeline scenario.' }
     }
     Write-Host "Entrypoint tests passed: $script:Passed cases."
 } finally {
