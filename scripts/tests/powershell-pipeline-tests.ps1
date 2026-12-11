@@ -13,6 +13,10 @@ foreach ($path in @($sortExe, $uniqExe, $headExe, $numfmtExe)) {
 
 $parent = [IO.Path]::GetTempPath()
 $root = Join-Path $parent "rux-pwsh-pipe-$([guid]::NewGuid().ToString('N'))"
+# Native commands update caller-visible state, even inside a child script block.
+$exitCodeVariable = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
+$hadExitCode = $null -ne $exitCodeVariable
+$previousExitCode = if ($hadExitCode) { $exitCodeVariable.Value }
 try {
     [IO.Directory]::CreateDirectory($root) | Out-Null
     $inputFile = Join-Path $root '数据 输入.txt'
@@ -74,5 +78,11 @@ try {
     }
     Write-Host 'PowerShell redirection passed: numfmt invalid CSV (partial stdout, stderr, exit 2).'
 } finally {
+    # Don't make the parent runner exit with numfmt's intentionally nonzero status.
+    if ($hadExitCode) {
+        $global:LASTEXITCODE = $previousExitCode
+    } else {
+        Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
+    }
     Remove-OwnedDirectory $root $parent
 }
